@@ -1,0 +1,13 @@
+export { HeroStage } from './HeroStage';
+export { LayerAnatomy } from './LayerAnatomy';
+export { FitRoute } from './FitRoute';
+export { ArchLabScrub } from './ArchLabScrub';
+export { WhatAreInsoles } from './WhatAreInsoles';
+export { MakersStory } from './MakersStory';
+export { ProblemCards } from './ProblemCards';
+export { SoleMateShowcase } from './SoleMateShowcase';
+export { HowItWorks } from './HowItWorks';
+export { ConditionGrid } from './ConditionGrid';
+export { WhyNeedUs } from './WhyNeedUs';
+export { CtaBanner } from './CtaBanner';
+export { TestimonialsAndReviews } from './TestimonialsAndReviews';

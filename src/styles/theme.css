@@ -1,0 +1,217 @@
+@import "tailwindcss";
+
+@theme {
+  /* Core Palette — Deep Obsidian + Warm Studio Bone + Clinical Emerald + Burnt Copper */
+  --color-obsidian: #0d0e12;
+  --color-charcoal: #15171e;
+  --color-elevated: #1c1f28;
+  --color-bone: #f6f2ea;
+  --color-alabaster: #ffffff;
+  --color-emerald: #10b981;
+  --color-teal: #2dd4bf;
+  --color-copper: #ff6b35;
+  --color-ink: #111318;
+  --color-slate-muted: #525866;
+  --color-silver-muted: #9ca3af;
+
+  /* Hairlines & Surfaces */
+  --color-hairline-dark: rgba(255, 255, 255, 0.09);
+  --color-hairline-light: rgba(17, 19, 24, 0.1);
+
+  /* Typography */
+  --font-display: "Playfair Display", Georgia, "Times New Roman", serif;
+  --font-sans: "Manrope", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "DM Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Neon accent */
+  --color-accent: #c8f231;
+  --color-accent-dim: #9fbb25;
+
+  /* Deep base */
+  --color-abyss: #09090f;
+
+  /* Motion Timing */
+  --ease-editorial: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  html {
+    background-color: var(--color-obsidian);
+    color: var(--color-bone);
+    font-family: var(--font-sans);
+    overflow-x: clip;
+    scroll-padding-top: 5.5rem;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100%;
+    background-color: var(--color-obsidian);
+    color: var(--color-bone);
+    overflow-x: clip;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* Lenis 1.3.30 base rules inlined inside @layer base for noUncheckedSideEffectImports */
+  html.lenis,
+  html.lenis body {
+    height: auto;
+  }
+
+  .lenis:not(.lenis-autoToggle).lenis-stopped {
+    overflow: clip;
+  }
+
+  .lenis [data-lenis-prevent],
+  .lenis [data-lenis-prevent-wheel],
+  .lenis [data-lenis-prevent-touch] {
+    overscroll-behavior: contain;
+  }
+
+  .lenis.lenis-smooth iframe {
+    pointer-events: none;
+  }
+
+  .lenis.lenis-autoToggle {
+    transition-property: overflow;
+    transition-duration: 1ms;
+    transition-behavior: allow-discrete;
+  }
+
+  ::selection {
+    background: rgba(255, 107, 53, 0.28);
+    color: var(--color-alabaster);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-teal);
+    outline-offset: 3px;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: var(--color-obsidian);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #2a2e3a;
+    border-radius: 999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--color-copper);
+  }
+}
+
+@layer components {
+  .hairline-dark {
+    border-color: var(--color-hairline-dark);
+  }
+
+  .hairline-light {
+    border-color: var(--color-hairline-light);
+  }
+
+  .editorial-grid-bg {
+    background-image:
+      linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+    background-size: 64px 64px;
+  }
+
+  .editorial-grid-light {
+    background-image:
+      linear-gradient(to right, rgba(17, 19, 24, 0.045) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(17, 19, 24, 0.045) 1px, transparent 1px);
+    background-size: 64px 64px;
+  }
+
+  .ambient-glow-obsidian {
+    background:
+      radial-gradient(62% 50% at 18% 14%, rgba(45, 212, 191, 0.1) 0%, transparent 65%),
+      radial-gradient(54% 48% at 84% 20%, rgba(255, 107, 53, 0.12) 0%, transparent 65%),
+      radial-gradient(45% 40% at 52% 85%, rgba(16, 185, 129, 0.08) 0%, transparent 70%);
+  }
+
+  .glass-surface {
+    background: rgba(13, 14, 18, 0.78);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+  }
+
+  .font-editorial-italic {
+    font-family: var(--font-display);
+    font-style: italic;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Neon accent button */
+  .btn-accent {
+    background-color: var(--color-accent);
+    color: #09090f;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    border-radius: 9999px;
+    padding: 0.75rem 1.5rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    transition: background-color 0.2s, box-shadow 0.2s;
+  }
+  .btn-accent:hover {
+    background-color: var(--color-accent-dim);
+    box-shadow: 0 0 20px rgba(200, 242, 49, 0.4);
+  }
+
+  /* Cinematic grain overlay — applied via pseudo-element on container */
+  .cinema-grain::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.04'/%3E%3C/svg%3E");
+    background-repeat: repeat;
+    background-size: 160px;
+    opacity: 0.35;
+    z-index: 1;
+    mix-blend-mode: overlay;
+  }
+
+  /* Mountain silhouette shape via clip-path */
+  .mountain-clip {
+    clip-path: polygon(0 100%, 0 55%, 8% 42%, 15% 50%, 22% 32%, 30% 48%, 38% 20%, 48% 42%, 55% 30%, 63% 46%, 72% 18%, 80% 38%, 88% 28%, 95% 44%, 100% 35%, 100% 100%);
+  }
+
+  /* Glowing trail path color */
+  .trail-glow {
+    filter: drop-shadow(0 0 6px rgba(245, 166, 35, 0.9)) drop-shadow(0 0 16px rgba(245, 166, 35, 0.4));
+  }
+
+  /* Hero dark ambient — overriding the teal/copper glow with accent */
+  .ambient-glow-hero {
+    background:
+      radial-gradient(55% 45% at 50% 60%, rgba(200, 242, 49, 0.06) 0%, transparent 70%),
+      radial-gradient(40% 35% at 15% 25%, rgba(245, 166, 35, 0.08) 0%, transparent 65%),
+      radial-gradient(35% 30% at 85% 20%, rgba(245, 166, 35, 0.06) 0%, transparent 65%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
