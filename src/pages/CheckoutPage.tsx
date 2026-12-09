@@ -9,6 +9,7 @@ import {
   ShoppingBag,
 } from 'lucide-react';
 import { PageLayout } from '../components/layout';
+import { useSmoothScroll } from '../components/motion';
 import {
   formatInr,
   getCartLineKey,
@@ -93,6 +94,7 @@ const INITIAL_FORM: BillingFormState = {
 
 export function CheckoutPage() {
   const { items, subtotalInr, clearCart } = useCart();
+  const { scrollTo } = useSmoothScroll();
   const [form, setForm] = useState<BillingFormState>(INITIAL_FORM);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [completedOrder, setCompletedOrder] =
@@ -187,6 +189,7 @@ export function CheckoutPage() {
       paymentMethod: 'Razorpay (Cards, UPI, NetBanking, Wallets)',
     });
     clearCart();
+    scrollTo(0, { duration: 0.45 });
   };
 
   return (
@@ -255,8 +258,9 @@ export function CheckoutPage() {
           {/* Completed Order Confirmation Receipt */}
           {completedOrder && (
             <div
+              id="checkout-confirmation"
               data-testid="checkout-confirmation"
-              className="mx-auto max-w-3xl rounded-3xl border border-emerald/40 bg-[#15171E] p-6 shadow-2xl sm:p-10"
+              className="scroll-mt-24 mx-auto max-w-3xl rounded-3xl border border-emerald/40 bg-[#15171E] p-6 shadow-2xl sm:p-10"
             >
               <div className="flex flex-wrap items-center gap-3">
                 <div className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald/15 text-emerald">
@@ -569,6 +573,7 @@ export function CheckoutPage() {
                             id="ship-street"
                             type="text"
                             value={form.shipStreet}
+                            aria-invalid={Boolean(errors.shipStreet)}
                             onChange={(e) =>
                               updateField('shipStreet', e.target.value)
                             }
