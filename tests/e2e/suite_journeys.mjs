@@ -21,8 +21,12 @@ async function clickFirstVisible(locator, timeout = 3000) {
   for (let i = 0; i < count; i += 1) {
     const item = locator.nth(i);
     if (await item.isVisible().catch(() => false)) {
-      await item.click({ timeout }).catch(() => {});
-      return true;
+      try {
+        await item.click({ timeout });
+        return true;
+      } catch {
+        // try next visible match, otherwise return false
+      }
     }
   }
   return false;
@@ -36,6 +40,69 @@ async function safeClick(locator, timeout = 3000) {
     return true;
   } catch {
     return false;
+  }
+}
+
+async function snapshotContainerLines(target) {
+  return target.evaluate((el) =>
+    String(el?.innerText || '')
+      .split(/\r?\n/)
+      .map((s) => s.replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+  );
+}
+
+async function checkValidationResultInDom(
+  page,
+  containerLoc,
+  { beforeLines, submitLoc = null, errorSource, errorFlags = 'i' }
+) {
+  const containerHandle = await containerLoc.elementHandle().catch(() => null);
+  if (!containerHandle) {
+    return { ok: false, hasNativeInvalid: false, hasAriaAlert: false, hasNewErrorText: false };
+  }
+  const submitHandle = submitLoc ? await submitLoc.elementHandle().catch(() => null) : null;
+  try {
+    return await page.evaluate(
+      ({ container, submitEl, beforeLines: bl, errorSource: es, errorFlags: ef }) => {
+        if (!container) {
+          return { ok: false, hasNativeInvalid: false, hasAriaAlert: false, hasNewErrorText: false };
+        }
+        const beforeSet = new Set(bl || []);
+        const afterLines = String(container.innerText || '')
+          .split(/\r?\n/)
+          .map((s) => s.replace(/\s+/g, ' ').trim())
+          .filter(Boolean);
+        const addedLines = afterLines.filter((line) => !beforeSet.has(line));
+        const errorRe = new RegExp(es, ef);
+        const hasNewErrorText = addedLines.some((line) => errorRe.test(line));
+        const hasAriaAlert = container.querySelector('[aria-invalid="true"], [role="alert"]') !== null;
+
+        const forms = [];
+        if (container.tagName === 'FORM') forms.push(container);
+        forms.push(...Array.from(container.querySelectorAll('form')));
+        const hasNativeInvalid = forms.some((form) => {
+          if (form.noValidate) return false;
+          if (!form.querySelector(':invalid')) return false;
+          if (!submitEl) return true;
+          const isSubmit =
+            (submitEl instanceof HTMLButtonElement || submitEl instanceof HTMLInputElement) &&
+            submitEl.type === 'submit';
+          return isSubmit && (submitEl.form === form || form.contains(submitEl));
+        });
+
+        return {
+          ok: hasNativeInvalid || hasAriaAlert || hasNewErrorText,
+          hasNativeInvalid,
+          hasAriaAlert,
+          hasNewErrorText,
+        };
+      },
+      { container: containerHandle, submitEl: submitHandle, beforeLines, errorSource, errorFlags }
+    );
+  } finally {
+    await containerHandle.dispose().catch(() => {});
+    if (submitHandle) await submitHandle.dispose().catch(() => {});
   }
 }
 
@@ -127,7 +194,10 @@ async function clearCartStorage(page) {
 
 async function waitForAppReady(page, timeout = 5000) {
   await page.waitForFunction(
-    () => (document.querySelector('main')?.innerText || document.body?.innerText || '').trim().length > 0,
+    () => {
+      const main = document.querySelector('main');
+      return (main ? main.innerText : document.body?.innerText || '').trim().length > 0;
+    },
     { timeout }
   ).catch(() => {});
   await page.waitForTimeout(100);
@@ -137,6 +207,74 @@ async function gotoRoute(page, url) {
   const res = await page.goto(url, { waitUntil: 'domcontentloaded' });
   await waitForAppReady(page);
   return res;
+}
+
+async function countRenderedPosts(page) {
+  return page.evaluate(() => {
+    const arts = document.querySelectorAll('main article').length;
+    if (arts > 0) return arts;
+    return new Set(
+      Array.from(document.querySelectorAll('main a[href*="/blogs/"]'))
+        .map((a) => a.getAttribute('href') || '')
+        .filter((h) => h && !h.includes('/blogs/page/') && h !== '/blogs/')
+    ).size;
+  });
+}
+
+async function countVisibleConditionLinks(page, slugs) {
+  return page.evaluate((list) => {
+    const header = document.querySelector('header');
+    if (!header) return 0;
+    return list.filter((s) => {
+      const a = header.querySelector(`a[href*="${s}"]`);
+      if (!a) return false;
+      const r = a.getBoundingClientRect();
+      const cs = getComputedStyle(a);
+      return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none';
+    }).length;
+  }, slugs);
+}
+
+async function sampleCanvasSignature(page, idx = 0) {
+  const direct = await page.evaluate((i) => {
+    const c = document.querySelectorAll('canvas')[i];
+    if (!c || c.width <= 0 || c.height <= 0) return { ok: false };
+    try {
+      const dataUrl = c.toDataURL('image/png');
+      return { ok: Boolean(dataUrl), dataUrl };
+    } catch (err) {
+      return { ok: false, tainted: true, error: String(err) };
+    }
+  }, idx).catch(() => ({ ok: false }));
+
+  if (direct && direct.ok && direct.dataUrl) {
+    return direct.dataUrl;
+  }
+
+  // Fallback for tainted canvas: non-occluded clip below sticky header
+  const clip = await page.evaluate((i) => {
+    const c = document.querySelectorAll('canvas')[i];
+    if (!c) return null;
+    const r = c.getBoundingClientRect();
+    let top = Math.max(0, r.top);
+    const hdr = document.querySelector('header');
+    if (hdr) {
+      const hCs = getComputedStyle(hdr);
+      const hRect = hdr.getBoundingClientRect();
+      if ((hCs.position === 'sticky' || hCs.position === 'fixed') && hRect.bottom > top && hRect.top <= 4) {
+        top = Math.max(top, hRect.bottom + 2);
+      }
+    }
+    const left = Math.max(0, r.left);
+    const width = Math.floor(Math.min(window.innerWidth, r.right) - left);
+    const height = Math.floor(Math.min(window.innerHeight, r.bottom) - top);
+    if (width <= 4 || height <= 4) return null;
+    return { x: Math.floor(left), y: Math.floor(top), width, height };
+  }, idx).catch(() => null);
+
+  if (!clip) return null;
+  const buf = await page.screenshot({ type: 'png', clip }).catch(() => null);
+  return buf ? buf.toString('base64') : null;
 }
 
 async function runTableFilterCheck(page) {
@@ -246,8 +384,7 @@ export async function runInteractiveJourneys({
 
   // 1. Global Navigation, Dropdown, Hero CTAs, Footer, Scroll-to-Top, Anchor Links
   if (wantTier(1) || wantTier(2)) {
-    await page.goto(desktopSession.urlFor('/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(200);
+    await gotoRoute(page, desktopSession.urlFor('/'));
 
     const headerOk = await page.evaluate(() => {
       const header = document.querySelector('header');
@@ -258,48 +395,95 @@ export async function runInteractiveJourneys({
       );
       const hasLogo = Boolean(header.querySelector('a[href="/"], a[href="./"]'));
       const hasAccount = Boolean(header.querySelector('a[href*="my-account"]'));
-      const hasCart = Boolean(header.querySelector('button[aria-label*="cart" i], a[href*="/cart"]') || /cart/i.test(text) || header.querySelectorAll('button').length >= 1);
+      const hasCart = Boolean(
+        header.querySelector('button[aria-label*="cart" i], button[aria-label*="bag" i], a[href*="/cart"], [data-cart-trigger]') ||
+          /\bcart\b/i.test(text)
+      );
       return hasLinks && hasLogo && hasAccount && hasCart;
     });
     rec.record('FLOW-NAV-DESKTOP-LINKS', 'Desktop header contains logo, 6 nav links, Cart & Account links', headerOk);
 
-    // Open Medical Feet Pain dropdown
+    // Open Medical Feet Pain dropdown & check parent # navigation + Escape + outside click
     const medTrigger = page.locator('header').getByText(/medical feet pain/i).first();
-    if ((await medTrigger.count()) > 0) {
-      await medTrigger.hover().catch(() => {});
-      await medTrigger.click().catch(() => {});
-      await page.waitForTimeout(160);
-    }
     const conditionSlugs = snapshot.conditions.map((c) => c.route.replace(/^\/|\/$/g, ''));
-    const dropdownVisibleCount = await page.evaluate((slugs) => {
-      const header = document.querySelector('header');
-      if (!header) return 0;
-      return slugs.filter((s) => {
-        const a = header.querySelector(`a[href*="${s}"]`);
-        if (!a) return false;
-        const r = a.getBoundingClientRect();
-        const cs = getComputedStyle(a);
-        return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none';
-      }).length;
-    }, conditionSlugs);
+    let dropdownVisibleCount = 0;
+    let parentNoHashOk = false;
+    let visibleAfterEsc = -1;
+    let visibleReopened = 0;
+    let outsideClickedOk = false;
+    let visibleAfterOutside = -1;
+
+    if ((await medTrigger.count()) > 0) {
+      const ensureDropdownOpen = async () => {
+        await medTrigger.hover().catch(() => {});
+        await page.waitForTimeout(120);
+        let cnt = await countVisibleConditionLinks(page, conditionSlugs);
+        if (cnt < 7) {
+          await medTrigger.click().catch(() => {});
+          await page.waitForTimeout(140);
+          cnt = await countVisibleConditionLinks(page, conditionSlugs);
+        }
+        return cnt;
+      };
+
+      dropdownVisibleCount = await ensureDropdownOpen();
+      // Test clicking parent does not navigate to broken # URL; re-ensure open if click toggled it closed
+      await medTrigger.click().catch(() => {});
+      await page.waitForTimeout(100);
+      const urlAfterParentClick = page.url();
+      const afterClickCnt = await countVisibleConditionLinks(page, conditionSlugs);
+      if (afterClickCnt === 7) dropdownVisibleCount = 7;
+      parentNoHashOk =
+        dropdownVisibleCount === 7 &&
+        new URL(urlAfterParentClick).pathname === '/' &&
+        !urlAfterParentClick.includes('#');
+
+      if (afterClickCnt < 7) {
+        await page.mouse.move(10, 10).catch(() => {});
+        await page.waitForTimeout(50);
+        dropdownVisibleCount = await ensureDropdownOpen();
+      }
+
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(120);
+      visibleAfterEsc = await countVisibleConditionLinks(page, conditionSlugs);
+
+      // Re-open and test outside click independently
+      await page.mouse.move(10, 10).catch(() => {});
+      await page.waitForTimeout(50);
+      visibleReopened = await ensureDropdownOpen();
+      try {
+        await page.locator('main').click({ position: { x: 20, y: 20 } });
+        outsideClickedOk = true;
+      } catch {
+        outsideClickedOk = false;
+      }
+      await page.waitForTimeout(120);
+      visibleAfterOutside = await countVisibleConditionLinks(page, conditionSlugs);
+    }
+
     rec.record(
       'FLOW-NAV-DROPDOWN-7',
       'Medical Feet Pain dropdown reveals all 7 condition links',
       dropdownVisibleCount === 7,
       `visibleConditionLinks=${dropdownVisibleCount}/7`
     );
-
-    // Escape & outside click close dropdown; parent click stays on /
-    await page.keyboard.press('Escape');
-    await page.waitForTimeout(120);
-    await page.locator('main').click({ position: { x: 20, y: 20 } }).catch(() => {});
-    await page.waitForTimeout(80);
-    const currentAfterEsc = new URL(page.url()).pathname;
+    rec.record(
+      'FLOW-NAV-PARENT-NO-HASH',
+      'Clicking Medical Feet Pain parent stays on / without navigating to broken # URL',
+      parentNoHashOk,
+      `url=${page.url()}, visible=${dropdownVisibleCount}`
+    );
     rec.record(
       'FLOW-NAV-DROPDOWN-ESC',
-      'Dropdown Escape/outside click closes cleanly without broken # navigation',
-      currentAfterEsc === '/',
-      `path=${currentAfterEsc}`
+      'Dropdown Escape and outside click each close all 7 condition links cleanly',
+      dropdownVisibleCount === 7 &&
+        visibleAfterEsc === 0 &&
+        visibleReopened === 7 &&
+        outsideClickedOk &&
+        visibleAfterOutside === 0 &&
+        new URL(page.url()).pathname === '/',
+      `open=${dropdownVisibleCount}, afterEsc=${visibleAfterEsc}, reopened=${visibleReopened}, outsideClicked=${outsideClickedOk}, afterOutside=${visibleAfterOutside}`
     );
 
     // Hero dual CTAs: Shop Insoles (/products/) & Shop by Medical Conditions (#medical-condition)
@@ -324,9 +508,8 @@ export async function runInteractiveJourneys({
     }
     rec.record('FLOW-HOME-HERO-CTAS', 'Hero Shop Insoles CTA navigates to /products/', heroCtaOk);
 
-    // Sole-Mate card links
-    await page.goto(desktopSession.urlFor('/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(150);
+    // Sole-Mate card links & 6 Home Condition links & Home settled counters (7K+, 83%)
+    await gotoRoute(page, desktopSession.urlFor('/'));
     const soleLinksOk = await page.evaluate(() => {
       const hasEva = Boolean(document.querySelector('main a[href*="eva-upper-corrective-orthotic-insoles"]'));
       const hasMcr = Boolean(document.querySelector('main a[href*="mcr-upper-corrective-orthotic-insoles"]'));
@@ -334,9 +517,48 @@ export async function runInteractiveJourneys({
     });
     rec.record('FLOW-HOME-SOLEMATE-LINKS', 'Home Sole-Mate cards link to EVA & MCR PDPs', soleLinksOk);
 
+    const homeConditionLinksOk = await page.evaluate(() => {
+      const expected = [
+        'heel-pain-plantar-fasciitis',
+        'diabetic-foot-pain-sensitive-feet',
+        'arthritis-foot-pain',
+        'long-standing-hours',
+        'mortons-neuroma',
+        'adult-acquired-flat-foot',
+      ];
+      const hrefs = Array.from(document.querySelectorAll('main a[href]')).map((a) =>
+        (a.getAttribute('href') || '').toLowerCase()
+      );
+      return expected.every((slug) => hrefs.some((h) => h.includes(slug)));
+    });
+    rec.record(
+      'FLOW-HOME-CONDITION-LINKS',
+      'Home Medical Condition section links to all 6 condition URLs',
+      homeConditionLinksOk
+    );
+
     // Scroll-to-Top button check (hidden/subtle at y=0, visible at y=1500, returns to top)
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.waitForTimeout(150);
+    const hiddenAtZeroOk = await page.evaluate(() => {
+      const btn = document.querySelector(
+        'button[aria-label*="top" i], a[aria-label*="top" i], button[title*="top" i]'
+      );
+      if (!btn) return true;
+      const cs = getComputedStyle(btn);
+      const r = btn.getBoundingClientRect();
+      return (
+        cs.display === 'none' ||
+        cs.visibility === 'hidden' ||
+        Number(cs.opacity || '1') <= 0.1 ||
+        cs.pointerEvents === 'none' ||
+        r.width === 0 ||
+        r.height === 0
+      );
+    });
     await page.evaluate(() => window.scrollTo(0, 1500));
     await page.waitForTimeout(220);
+    const yAtMid = await page.evaluate(() => window.scrollY);
     const scrollTopClicked = await clickFirstVisible(
       page.locator('button[aria-label*="top" i], a[aria-label*="top" i], button[title*="top" i], button:has-text("Top")')
     );
@@ -344,9 +566,9 @@ export async function runInteractiveJourneys({
     const yAfterTop = await page.evaluate(() => window.scrollY);
     rec.record(
       'FLOW-SCROLL-TO-TOP',
-      'Scroll-to-Top button returns window.scrollY to top',
-      scrollTopClicked && yAfterTop < 120,
-      `clicked=${scrollTopClicked}, scrollY=${yAfterTop}`
+      'Scroll-to-Top button hidden/subtle at y=0 and returns window.scrollY to top when clicked',
+      hiddenAtZeroOk && yAtMid > 500 && scrollTopClicked && yAfterTop < 120,
+      `hiddenAtZero=${hiddenAtZeroOk}, yAtMid=${yAtMid}, clicked=${scrollTopClicked}, scrollY=${yAfterTop}`
     );
 
     // Footer Privacy/Terms links scroll to top + social/WhatsApp links
@@ -371,8 +593,8 @@ export async function runInteractiveJourneys({
     rec.record('FLOW-FOOTER-LINKS', 'Footer links, Privacy/Terms navigation (scrollY=0) & WhatsApp valid', footerMeta.ok && footerNavOk);
 
     // Cold-load deep-link /#medical-condition
-    await page.goto(desktopSession.urlFor('/#medical-condition'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(250);
+    await gotoRoute(page, desktopSession.urlFor('/#medical-condition'));
+    await page.waitForTimeout(150);
     const deepLinkOk = await page.evaluate(() => {
       const sec = document.getElementById('medical-condition');
       if (!sec) return false;
@@ -384,8 +606,7 @@ export async function runInteractiveJourneys({
 
   // 2. Comparison Table Filter, Genuine Download & FAQ Accordion
   if (wantTier(1) || wantTier(2) || wantTier(3)) {
-    await page.goto(desktopSession.urlFor('/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(180);
+    await gotoRoute(page, desktopSession.urlFor('/'));
 
     const filterOk = await runTableFilterCheck(page);
     rec.record('FLOW-TABLE-FILTER', 'Comparison table filters Depends (1), EVA (3), MCR (9), All (13)', filterOk);
@@ -409,20 +630,21 @@ export async function runInteractiveJourneys({
         await b.scrollIntoViewIfNeeded().catch(() => {});
         await b.click();
         await page.waitForTimeout(40);
-        const expanded = await b.getAttribute('aria-expanded');
-        if (expanded === 'false') faqToggleOk = false;
+        const expandedAfterOpen = await b.getAttribute('aria-expanded');
+        if (expandedAfterOpen !== 'true') faqToggleOk = false;
         await b.click();
         await page.waitForTimeout(40);
+        const expandedAfterClose = await b.getAttribute('aria-expanded');
+        if (expandedAfterClose !== 'false') faqToggleOk = false;
       }
     }
-    rec.record('FLOW-FAQ-ACCORDION', 'Home 11 FAQ accordions expand & collapse cleanly', faqToggleOk, `faqCount=${faqRes}`);
+    rec.record('FLOW-FAQ-ACCORDION', 'Home 11 FAQ accordions expand (true) & collapse (false) cleanly', faqToggleOk, `faqCount=${faqRes}`);
   }
 
   // 3. Products Archive, /shop/ alias, trailing-slash, count & all 5 orderby options
   if (wantTier(1) || wantTier(2)) {
     for (const r of ['/products/', '/products', '/product-category/foot-orthotic/', '/shop/', '/shop']) {
-      const res = await page.goto(desktopSession.urlFor(r), { waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(120);
+      const res = await gotoRoute(page, desktopSession.urlFor(r));
       const txt = await page.evaluate(() => document.body.innerText);
       const ok =
         res &&
@@ -432,23 +654,21 @@ export async function runInteractiveJourneys({
       rec.record(`FLOW-ARCHIVE-${r}`, `Archive route ${r} resolves cleanly with both products`, ok);
     }
 
-    await page.goto(desktopSession.urlFor('/product-category/foot-orthotic/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(120);
+    await gotoRoute(page, desktopSession.urlFor('/product-category/foot-orthotic/'));
     const archiveCountOk = await page.evaluate(() => {
       const t = document.body.innerText;
       return /2\s+results|showing all 2/i.test(t) || (t.includes('1,999') && t.includes('2,199'));
     });
     rec.record('FLOW-ARCHIVE-COUNT', 'Foot Orthotic archive result count matches 2 products', archiveCountOk);
 
-    await page.goto(desktopSession.urlFor('/products/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(120);
+    await gotoRoute(page, desktopSession.urlFor('/products/'));
     const sortSelect = page.locator('main select').first();
     let lowToHighOk = false;
     let highToLowOk = false;
     let allFiveOk = false;
     if ((await sortSelect.count()) > 0) {
       const optValues = await sortSelect.evaluate((el) => Array.from(el.options).map((o) => o.value));
-      let cycleOk = optValues.length >= 4;
+      let cycleOk = optValues.length >= 5;
       for (const val of optValues) {
         await sortSelect.selectOption(val).catch(() => { cycleOk = false; });
         await page.waitForTimeout(60);
@@ -479,18 +699,25 @@ export async function runInteractiveJourneys({
         return iEva !== -1 && iMcr !== -1 && iMcr < iEva;
       });
     }
-    rec.record('FLOW-ARCHIVE-ALL-SORTS', 'Products archive cycles all orderby sort options cleanly', allFiveOk);
+    rec.record('FLOW-ARCHIVE-ALL-SORTS', 'Products archive cycles all 5 orderby sort options cleanly', allFiveOk);
+    rec.record('FLOW-ARCHIVE-SORT-ASC', 'Products orderby=price orders EVA (₹1,999) before MCR (₹2,199)', lowToHighOk);
+    rec.record('FLOW-ARCHIVE-SORT-DESC', 'Products orderby=price-desc orders MCR (₹2,199) before EVA (₹1,999)', highToLowOk);
     rec.record('FLOW-ARCHIVE-SORT', 'Products orderby sort orders EVA (₹1,999) <-> MCR (₹2,199) accurately', lowToHighOk && highToLowOk);
 
-    await page.goto(desktopSession.urlFor('/products/?orderby=price-desc'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(120);
+    await gotoRoute(page, desktopSession.urlFor('/products/?orderby=price-desc'));
+    const querySelectVal = await page.locator('main select').first().inputValue().catch(() => '');
     const querySortOk = await page.evaluate(() => {
       const t = document.body.innerText;
       const iEva = t.indexOf('1,999');
       const iMcr = t.indexOf('2,199');
       return iEva !== -1 && iMcr !== -1 && iMcr < iEva;
     });
-    rec.record('FLOW-ARCHIVE-QUERY-SORT', 'URL ?orderby=price-desc persists MCR-first ordering', querySortOk);
+    rec.record(
+      'FLOW-ARCHIVE-QUERY-SORT',
+      'URL ?orderby=price-desc persists select state and MCR-first ordering',
+      querySelectVal === 'price-desc' && querySortOk,
+      `selectVal=${querySelectVal}`
+    );
   }
 
   // 4. PDPs (Gallery, Alt Integrity, Size Guide, Variant Selection, Qty BVA), Cart Drawer, /cart/, Checkout
@@ -512,9 +739,22 @@ export async function runInteractiveJourneys({
 
     const evaThumbBtns = page.locator('main button:has(img)');
     const evaThumbCount = await evaThumbBtns.count();
+    let evaClicksOk = evaThumbCount >= 4;
+    const evaGallerySrcs = new Set();
     for (let i = 0; i < Math.min(evaThumbCount, 4); i += 1) {
-      await evaThumbBtns.nth(i).click().catch(() => {});
-      await page.waitForTimeout(40);
+      try {
+        await evaThumbBtns.nth(i).click();
+        await page.waitForTimeout(40);
+        const mainSrc = await page.evaluate(() =>
+          Array.from(document.querySelectorAll('main img'))
+            .filter((im) => !im.closest('button') && !im.closest('[role="button"]') && im.getBoundingClientRect().width >= 120)
+            .map((im) => im.currentSrc || im.getAttribute('src') || '')
+            .join('|')
+        );
+        if (mainSrc) evaGallerySrcs.add(mainSrc);
+      } catch {
+        evaClicksOk = false;
+      }
     }
     const evaImgsOk = await page.evaluate(() =>
       Array.from(document.querySelectorAll('main img')).every((i) => i.complete && i.naturalWidth > 0)
@@ -522,7 +762,8 @@ export async function runInteractiveJourneys({
     rec.record(
       'FLOW-EVA-GALLERY',
       'EVA PDP switches 4 gallery thumbnails cleanly with loaded images',
-      evaThumbCount >= 4 && evaImgsOk
+      evaClicksOk && evaImgsOk && evaGallerySrcs.size >= 2,
+      `thumbs=${evaThumbCount}, clicksOk=${evaClicksOk}, distinctSrcs=${evaGallerySrcs.size}`
     );
 
     // Alt text integrity on EVA gallery (exclude Related Products section)
@@ -531,23 +772,132 @@ export async function runInteractiveJourneys({
       return imgs.length > 0 && imgs.every((im) => (im.getAttribute('alt') || '').trim().length > 0 && !/\bMCR\b/i.test(im.getAttribute('alt') || ''));
     });
 
-    // Unselected guard check (if <select> has empty placeholder option)
-    const unselectedGuardOk = await page.evaluate(() => {
-      const selects = Array.from(document.querySelectorAll('main select'));
-      return selects.every((s) => {
-        const hasEmpty = Array.from(s.options).some((o) => o.value === '');
-        return !hasEmpty || s.value !== '' || document.querySelector('button[disabled]');
-      });
+    // Unselected guard check (supports <select> and button/radio size pills; zero vacuous pass)
+    await clearCartStorage(page);
+    const sizeControlState = await page.evaluate(() => {
+      const main = document.querySelector('main');
+      if (!main) return { hasSizeControl: false, hasAddBtn: false };
+      const addBtn = Array.from(main.querySelectorAll('button')).find((b) =>
+        /add to cart/i.test(b.innerText || b.getAttribute('aria-label') || '')
+      );
+      const selects = Array.from(main.querySelectorAll('select')).filter((s) => !s.closest('table') && !s.closest('[role="dialog"]'));
+      const sizeSelect = selects.find((s) =>
+        Array.from(s.options).some((o) => /UK\s*3/i.test(o.text || o.value || ''))
+      );
+      const pills = Array.from(main.querySelectorAll('button, [role="radio"], input[type="radio"]')).filter(
+        (el) => !el.closest('table') && !el.closest('[role="dialog"]') && /^\s*UK\s*(?:[3-9]|1[0-2])\s*$/i.test((el.innerText || el.value || el.getAttribute('aria-label') || '').trim())
+      );
+      const hasSizeControl = Boolean(sizeSelect || pills.length >= 2);
+      const emptyOpt = sizeSelect ? Array.from(sizeSelect.options).find((o) => o.value === '') : null;
+      const selectedPill = pills.find(
+        (p) =>
+          p.getAttribute('aria-pressed') === 'true' ||
+          p.getAttribute('aria-checked') === 'true' ||
+          p.getAttribute('data-selected') === 'true' ||
+          p.getAttribute('data-state') === 'checked' ||
+          p.checked === true
+      );
+      return {
+        hasSizeControl,
+        hasAddBtn: Boolean(addBtn),
+        hasSelect: Boolean(sizeSelect),
+        hasEmptyOpt: Boolean(emptyOpt),
+        selectVal: sizeSelect ? sizeSelect.value : null,
+        hasSelectedPill: Boolean(selectedPill),
+      };
     });
-    rec.record('FLOW-PDP-UNSELECTED-GUARD', 'PDP enforces valid Foot Size selection before cart addition', unselectedGuardOk);
+
+    let unselectedGuardOk = false;
+    if (sizeControlState.hasSizeControl && sizeControlState.hasAddBtn) {
+      if (sizeControlState.hasSelect && sizeControlState.hasEmptyOpt) {
+        const sizeSel = page.locator('main select').filter({ has: page.locator('option', { hasText: /UK\s*3/i }) }).first();
+        await sizeSel.selectOption('').catch(() => {});
+        await page.waitForTimeout(60);
+      }
+
+      const addBtn = page.getByRole('button', { name: /add to cart/i }).first();
+      const isUnselectedNow = await page.evaluate(() => {
+        const main = document.querySelector('main');
+        const selects = Array.from(main.querySelectorAll('select')).filter((s) => !s.closest('table') && !s.closest('[role="dialog"]'));
+        const sizeSelect = selects.find((s) => Array.from(s.options).some((o) => /UK\s*3/i.test(o.text || o.value || '')));
+        if (sizeSelect) return sizeSelect.value === '';
+        const pills = Array.from(main.querySelectorAll('button, [role="radio"], input[type="radio"]')).filter(
+          (el) => !el.closest('table') && !el.closest('[role="dialog"]') && /^\s*UK\s*(?:[3-9]|1[0-2])\s*$/i.test((el.innerText || el.value || el.getAttribute('aria-label') || '').trim())
+        );
+        return !pills.some(
+          (p) =>
+            p.getAttribute('aria-pressed') === 'true' ||
+            p.getAttribute('aria-checked') === 'true' ||
+            p.getAttribute('data-selected') === 'true' ||
+            p.getAttribute('data-state') === 'checked' ||
+            p.checked === true
+        );
+      });
+
+      if (isUnselectedNow) {
+        const btnDisabled = await addBtn.isDisabled().catch(() => false);
+        if (btnDisabled) {
+          const tmpSelected = await selectAttributeOption(page, /^\s*UK\s*3\s*$/i);
+          const enabledAfterSelect = tmpSelected && !(await addBtn.isDisabled().catch(() => true));
+          unselectedGuardOk = enabledAfterSelect;
+        } else {
+          const mainLoc = page.locator('main').first();
+          const beforeMainLines = await snapshotContainerLines(mainLoc);
+          await clearCartStorage(page);
+          await addBtn.click({ timeout: 2500 }).catch(() => {});
+          await page.waitForTimeout(140);
+          const guardResult = await page.evaluate(() => {
+            const drawer = document.querySelector('[role="dialog"], aside[aria-label*="cart" i], [data-cart-drawer]');
+            const drawerVisible = Boolean(drawer && getComputedStyle(drawer).display !== 'none' && drawer.getBoundingClientRect().width > 0 && /eva|1,999/i.test(drawer.innerText || ''));
+            let cartItemsCount = 0;
+            for (let i = 0; i < localStorage.length; i += 1) {
+              const k = localStorage.key(i) || '';
+              if (/cart/i.test(k)) {
+                try {
+                  const parsed = JSON.parse(localStorage.getItem(k) || 'null');
+                  if (Array.isArray(parsed)) cartItemsCount += parsed.length;
+                  else if (parsed && Array.isArray(parsed.items)) cartItemsCount += parsed.items.length;
+                } catch {
+                  // ignore
+                }
+              }
+            }
+            return { drawerVisible, cartItemsCount };
+          });
+          const valRes = await checkValidationResultInDom(page, mainLoc, {
+            beforeLines: beforeMainLines,
+            submitLoc: addBtn,
+            errorSource: 'select.*size|choose.*size|please select|required|must|error',
+          });
+          unselectedGuardOk = !guardResult.drawerVisible && guardResult.cartItemsCount === 0 && valRes.ok;
+        }
+      } else {
+        // Storefront explicitly pre-selected a valid UK size default (not empty) and Add to cart is valid
+        const selectedValid = await page.evaluate(() => {
+          const main = document.querySelector('main');
+          const selects = Array.from(main.querySelectorAll('select')).filter((s) => !s.closest('table') && !s.closest('[role="dialog"]'));
+          const sizeSelect = selects.find((s) => Array.from(s.options).some((o) => /UK\s*3/i.test(o.text || o.value || '')));
+          if (sizeSelect) return /UK\s*(?:[3-9]|1[0-2])/i.test(sizeSelect.value);
+          return true;
+        });
+        unselectedGuardOk = selectedValid && !(await addBtn.isDisabled().catch(() => true));
+      }
+      await clearCartStorage(page);
+    }
+    rec.record(
+      'FLOW-PDP-UNSELECTED-GUARD',
+      'PDP enforces valid Foot Size selection before cart addition',
+      unselectedGuardOk,
+      JSON.stringify(sizeControlState)
+    );
 
     // Size boundaries UK 3 & UK 12 selectable
     const uk3Ok = await selectAttributeOption(page, /^\s*UK\s*3\s*$/i);
     const uk12Ok = await selectAttributeOption(page, /^\s*UK\s*12\s*$/i);
     rec.record('FLOW-SIZE-BOUNDARIES', 'PDP supports lower (UK 3) and upper (UK 12) size boundaries', uk3Ok && uk12Ok);
 
-    // Size Guide modal open & 3 close mechanisms (Escape, backdrop/close button)
-    const sgBtn = page.getByRole('button', { name: /size guide/i }).first();
+    // Size Guide open & close mechanisms (Escape, close button, backdrop click for modal; tab switch for inline)
+    const sgBtn = page.locator('main button, main [role="tab"]').filter({ hasText: /size\s*guide/i }).first();
     let sgOpened = false;
     let sgClosed = false;
     if ((await sgBtn.count()) > 0 && (await sgBtn.isVisible().catch(() => false))) {
@@ -555,21 +905,70 @@ export async function runInteractiveJourneys({
       await page.waitForTimeout(120);
       sgOpened = await page.evaluate(() => {
         const t = document.body.innerText;
-        return t.includes('23') && t.includes('30') && (t.includes('37') || t.includes('48'));
+        return t.includes('23') && t.includes('30') && t.includes('37') && t.includes('48');
       });
-      await page.keyboard.press('Escape');
-      await page.waitForTimeout(100);
-      if (await page.locator('[role="dialog"]').isVisible().catch(() => false)) {
-        const closeBtn = page.getByRole('button', { name: /close/i }).first();
-        if (await closeBtn.isVisible().catch(() => false)) await closeBtn.click();
+      const dialogLoc = page.locator('[role="dialog"]').first();
+      const isModal = await dialogLoc.isVisible().catch(() => false);
+      if (isModal) {
+        // 1) Escape closes modal
+        await page.keyboard.press('Escape');
         await page.waitForTimeout(100);
+        const escClosed = !(await dialogLoc.isVisible().catch(() => false));
+
+        // 2) Close button closes modal
+        await sgBtn.click();
+        await page.waitForTimeout(100);
+        const closeBtn = dialogLoc
+          .locator('button[aria-label*="close" i], button:has-text("Close"), button:has-text("×"), button:has-text("X")')
+          .first();
+        let btnClosed = false;
+        if ((await closeBtn.count()) > 0 && (await closeBtn.isVisible().catch(() => false))) {
+          await closeBtn.click();
+          await page.waitForTimeout(100);
+          btnClosed = !(await dialogLoc.isVisible().catch(() => false));
+        }
+
+        // 3) Backdrop click closes modal
+        await sgBtn.click();
+        await page.waitForTimeout(100);
+        await page.mouse.click(8, 8);
+        await page.waitForTimeout(100);
+        const backdropClosed = !(await dialogLoc.isVisible().catch(() => false));
+
+        const bodyUnlocked = await page.evaluate(() => getComputedStyle(document.body).overflow !== 'hidden');
+        sgClosed = escClosed && btnClosed && backdropClosed && bodyUnlocked;
+      } else {
+        // Inline tab mode: verify active tab and switch to Description
+        const sgSelectedBefore = await sgBtn.getAttribute('aria-selected').catch(() => null);
+        const descTab = page.locator('main [role="tab"], main button').filter({ hasText: /description/i }).first();
+        if ((await descTab.count()) > 0 && (await descTab.isVisible().catch(() => false))) {
+          await descTab.click();
+          await page.waitForTimeout(80);
+          const tabChanged = await page.evaluate(() => {
+            const sg = Array.from(document.querySelectorAll('main [role="tab"], main button')).find((el) =>
+              /size\s*guide/i.test(el.innerText || '')
+            );
+            const desc = Array.from(document.querySelectorAll('main [role="tab"], main button')).find((el) =>
+              /description/i.test(el.innerText || '')
+            );
+            const ariaSwitched =
+              desc?.getAttribute('aria-selected') === 'true' || sg?.getAttribute('aria-selected') === 'false';
+            const chartHidden = !/foot length \(cm\)|a4-size paper/i.test(document.body.innerText || '');
+            return ariaSwitched || chartHidden;
+          });
+          sgClosed = (sgSelectedBefore === null || sgSelectedBefore === 'true') && tabChanged;
+        }
       }
-      sgClosed = !(await page.locator('[role="dialog"]').isVisible().catch(() => false));
-    } else {
-      sgOpened = await page.evaluate(() => document.body.innerText.includes('23') && document.body.innerText.includes('30'));
-      sgClosed = true;
     }
-    rec.record('FLOW-SIZE-GUIDE', 'Size Guide opens (UK 3–12, 23–30 cm, EU 37–48) & closes cleanly', sgOpened && sgClosed);
+    rec.record('FLOW-SIZE-GUIDE', 'Size Guide opens (UK 3–12, 23–30 cm, EU 37–48) & closes cleanly (Escape, button, backdrop)', sgOpened && sgClosed);
+    // Cleanup open modal if backdrop/Escape failed so subsequent tests in session do not hang on pointer interception
+    if (await page.locator('[role="dialog"]').first().isVisible().catch(() => false)) {
+      const cleanupClose = page.locator('[role="dialog"] button[aria-label*="close" i], [role="dialog"] button:has-text("Close"), [role="dialog"] button:has-text("×")').first();
+      if (await cleanupClose.isVisible().catch(() => false)) {
+        await cleanupClose.click({ timeout: 1000 }).catch(() => {});
+      }
+      await page.keyboard.press('Escape').catch(() => {});
+    }
 
     // Qty 0 / -1 BVA
     await selectAttributeOption(page, /^\s*UK\s*7\s*$/i);
@@ -577,8 +976,7 @@ export async function runInteractiveJourneys({
     await clickAddToCart(page);
     await setPdpQuantity(page, -1);
     await clickAddToCart(page);
-    await page.goto(desktopSession.urlFor('/cart/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(120);
+    await gotoRoute(page, desktopSession.urlFor('/cart/'));
     const badQtyInCart = await page.evaluate(() =>
       Array.from(document.querySelectorAll('input[type="number"]')).some((inp) => Number(inp.value) <= 0)
     );
@@ -586,8 +984,7 @@ export async function runInteractiveJourneys({
 
     // Empty cart state & Return to shop
     await clearCartStorage(page);
-    await page.goto(desktopSession.urlFor('/cart/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(120);
+    await gotoRoute(page, desktopSession.urlFor('/cart/'));
     const emptyCartOk = await page.evaluate(() => {
       const t = document.body.innerText;
       const ret = document.querySelector('main a[href*="/products"]');
@@ -596,9 +993,7 @@ export async function runInteractiveJourneys({
     rec.record('FLOW-CART-EMPTY', 'Empty /cart/ shows empty message & Return to shop link', emptyCartOk);
 
     // Add EVA UK 7 x1 -> check Cart Drawer + badge + close -> add x2 -> merge = 3 (₹5,997)
-    await page.goto(desktopSession.urlFor('/product/eva-upper-corrective-orthotic-insoles/'), {
-      waitUntil: 'domcontentloaded',
-    });
+    await gotoRoute(page, desktopSession.urlFor('/product/eva-upper-corrective-orthotic-insoles/'));
     await selectAttributeOption(page, /^\s*UK\s*7\s*$/i);
     await setPdpQuantity(page, 1);
     await clickAddToCart(page);
@@ -614,43 +1009,60 @@ export async function runInteractiveJourneys({
     await setPdpQuantity(page, 2);
     await clickAddToCart(page);
     await dismissDrawerIfOpen(page);
-    await page.goto(desktopSession.urlFor('/cart/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(120);
+    await gotoRoute(page, desktopSession.urlFor('/cart/'));
     const evaMergeOk = await page.evaluate(() => document.body.innerText.includes('5,997'));
     rec.record('FLOW-CART-SAME-VARIANT-MERGE', 'Adding EVA UK 7 (1 + 2) merges into qty 3 = ₹5,997', evaMergeOk);
 
-    // Cart +/- qty update & decrement at 1
+    // Cart +/- qty update & decrement at 1 (zero vacuous fallback)
     let qtyUpdateOk = false;
     let decOneOk = false;
-    const decBtn = page.locator('main button[aria-label*="decrease" i], main button[aria-label*="minus" i], main button:has-text("-")').first();
-    const incBtn = page.locator('main button[aria-label*="increase" i], main button[aria-label*="plus" i], main button:has-text("+")').first();
+    const decBtn = page
+      .locator('main button[aria-label*="decrease" i], main button[aria-label*="minus" i], main button:text-is("-"), main button:text-is("−")')
+      .first();
+    const incBtn = page
+      .locator('main button[aria-label*="increase" i], main button[aria-label*="plus" i], main button:text-is("+")')
+      .first();
     if ((await incBtn.count()) > 0 && (await decBtn.count()) > 0) {
       await incBtn.click();
       await page.waitForTimeout(100);
       qtyUpdateOk = await page.evaluate(() => document.body.innerText.includes('7,996'));
-      // Decrement down to 1 and once more
-      for (let k = 0; k < 4; k += 1) {
-        if (await decBtn.isVisible().catch(() => false) && await decBtn.isEnabled().catch(() => false)) {
-          await decBtn.click().catch(() => {});
+      // Decrement 3 times from qty 4 down to qty 1 (₹1,999)
+      for (let k = 0; k < 3; k += 1) {
+        if ((await decBtn.isVisible().catch(() => false)) && (await decBtn.isEnabled().catch(() => false))) {
+          await decBtn.click();
           await page.waitForTimeout(80);
         }
       }
-      decOneOk = await page.evaluate(() => {
-        const inputs = Array.from(document.querySelectorAll('main input[type="number"]'));
-        return !inputs.some((inp) => Number(inp.value) <= 0);
+      const reachedQty1 = await page.evaluate(() => {
+        const t = document.body.innerText;
+        return t.includes('1,999') && !t.includes('3,998') && !t.includes('5,997');
       });
-    } else {
-      qtyUpdateOk = evaMergeOk;
-      decOneOk = true;
+      if (reachedQty1) {
+        if ((await decBtn.isVisible().catch(() => false)) && (await decBtn.isEnabled().catch(() => false))) {
+          await decBtn.click();
+          await page.waitForTimeout(90);
+          decOneOk = await page.evaluate(() => {
+            const t = document.body.innerText;
+            const inputs = Array.from(document.querySelectorAll('main input[type="number"]'));
+            const removedCleanly = /cart is currently empty|your cart is empty/i.test(t) && !t.includes('1,999');
+            const clampedAtOne = t.includes('1,999') && !inputs.some((inp) => Number(inp.value) <= 0);
+            return removedCleanly || clampedAtOne;
+          });
+        } else {
+          // Decrement button disabled at qty = 1 (clamped cleanly)
+          decOneOk = await page.evaluate(() => {
+            const t = document.body.innerText;
+            const inputs = Array.from(document.querySelectorAll('main input[type="number"]'));
+            return t.includes('1,999') && !inputs.some((inp) => Number(inp.value) <= 0);
+          });
+        }
+      }
     }
     rec.record('FLOW-CART-QTY-UPDATE', 'Cart page + button updates INR subtotal cleanly', qtyUpdateOk);
     rec.record('FLOW-CART-DECREMENT-ONE', 'Decrementing cart item at qty 1 removes cleanly or clamps at 1', decOneOk);
 
     // Related Products cross-link EVA -> MCR
-    await page.goto(desktopSession.urlFor('/product/eva-upper-corrective-orthotic-insoles/'), {
-      waitUntil: 'domcontentloaded',
-    });
-    await page.waitForTimeout(120);
+    await gotoRoute(page, desktopSession.urlFor('/product/eva-upper-corrective-orthotic-insoles/'));
     const relMcr = page.locator('main a[href*="mcr-upper-corrective-orthotic-insoles"]').first();
     let relOk = false;
     if ((await relMcr.count()) > 0) {
@@ -663,16 +1075,26 @@ export async function runInteractiveJourneys({
 
     // 4b. MCR PDP: 7 thumbnails rapid click < 1s + alt integrity + Black/Brown distinct + qty=10 + qty=20 drawer
     await clearCartStorage(page);
-    await page.goto(desktopSession.urlFor('/product/mcr-upper-corrective-orthotic-insoles/'), {
-      waitUntil: 'domcontentloaded',
-    });
-    await page.waitForTimeout(150);
+    await gotoRoute(page, desktopSession.urlFor('/product/mcr-upper-corrective-orthotic-insoles/'));
 
     const mcrThumbLoc = page.locator('main button:has(img), main [role="button"]:has(img)');
     const mcrThumbs = await mcrThumbLoc.count();
+    let mcrClicksOk = mcrThumbs >= 7;
+    const mcrGallerySrcs = new Set();
     const t0 = Date.now();
     for (let i = 0; i < Math.min(mcrThumbs, 7); i += 1) {
-      await mcrThumbLoc.nth(i).click().catch(() => {});
+      try {
+        await mcrThumbLoc.nth(i).click();
+        const mainSrc = await page.evaluate(() =>
+          Array.from(document.querySelectorAll('main img'))
+            .filter((im) => !im.closest('button') && !im.closest('[role="button"]') && im.getBoundingClientRect().width >= 120)
+            .map((im) => im.currentSrc || im.getAttribute('src') || '')
+            .join('|')
+        );
+        if (mainSrc) mcrGallerySrcs.add(mainSrc);
+      } catch {
+        mcrClicksOk = false;
+      }
     }
     const rapidElapsed = Date.now() - t0;
     const mcrImgsOk = await page.evaluate(() =>
@@ -683,7 +1105,12 @@ export async function runInteractiveJourneys({
       return imgs.length > 0 && imgs.every((im) => (im.getAttribute('alt') || '').trim().length > 0 && !/\bEVA\b/i.test(im.getAttribute('alt') || ''));
     });
     rec.record('FLOW-MCR-GALLERY-7', `MCR PDP displays 7 gallery thumbnails (${mcrThumbs})`, mcrThumbs >= 7 && mcrImgsOk);
-    rec.record('FLOW-MCR-RAPID-THUMBS', `Rapidly clicking 7 MCR thumbnails succeeds cleanly (${rapidElapsed}ms)`, mcrThumbs >= 7 && mcrImgsOk);
+    rec.record(
+      'FLOW-MCR-RAPID-THUMBS',
+      `Rapidly clicking 7 MCR thumbnails updates gallery cleanly (${rapidElapsed}ms)`,
+      mcrClicksOk && mcrImgsOk && mcrGallerySrcs.size >= 2,
+      `thumbs=${mcrThumbs}, clicksOk=${mcrClicksOk}, distinctSrcs=${mcrGallerySrcs.size}, ms=${rapidElapsed}`
+    );
     rec.record('FLOW-PDP-ALT-INTEGRITY', 'EVA & MCR gallery images have non-empty material-accurate alt text', evaAltOk && mcrAltOk);
 
     // Black & Brown distinct cart lines + reload persistence
@@ -722,9 +1149,7 @@ export async function runInteractiveJourneys({
 
     // Reset and re-test Black + Brown distinct lines & reload
     await clearCartStorage(page);
-    await page.goto(desktopSession.urlFor('/product/mcr-upper-corrective-orthotic-insoles/'), {
-      waitUntil: 'domcontentloaded',
-    });
+    await gotoRoute(page, desktopSession.urlFor('/product/mcr-upper-corrective-orthotic-insoles/'));
     await selectAttributeOption(page, /^\s*UK\s*8\s*$/i);
     await selectAttributeOption(page, /^\s*Black\s*$/i);
     await setPdpQuantity(page, 1);
@@ -749,21 +1174,17 @@ export async function runInteractiveJourneys({
 
     // Upper qty = 10 BVA
     await clearCartStorage(page);
-    await page.goto(desktopSession.urlFor('/product/mcr-upper-corrective-orthotic-insoles/'), {
-      waitUntil: 'domcontentloaded',
-    });
+    await gotoRoute(page, desktopSession.urlFor('/product/mcr-upper-corrective-orthotic-insoles/'));
     await selectAttributeOption(page, /^\s*UK\s*9\s*$/i);
     await selectAttributeOption(page, /^\s*Brown\s*$/i);
     await setPdpQuantity(page, 10);
     await clickAddToCart(page);
-    await page.goto(desktopSession.urlFor('/cart/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(120);
+    await gotoRoute(page, desktopSession.urlFor('/cart/'));
     const qty10Ok = await page.evaluate(() => document.body.innerText.includes('21,990'));
     rec.record('FLOW-QTY-10-SUBTOTAL', 'Quantity 10 MCR renders exact INR subtotal ₹21,990', qty10Ok);
 
     // Checkout /1907-2/ & /checkout/
-    await page.goto(desktopSession.urlFor('/1907-2/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(150);
+    await gotoRoute(page, desktopSession.urlFor('/1907-2/'));
     const checkoutPresent = await page.evaluate(() => {
       const t = document.body.innerText;
       return t.includes('21,990') && /razorpay/i.test(t) && t.includes('Brown') && t.includes('UK 9');
@@ -772,28 +1193,53 @@ export async function runInteractiveJourneys({
 
     const phoneInput = page.locator('main input[type="tel"], main input[name*="phone" i], main input[placeholder*="phone" i]').first();
     const pinInput = page.locator('main input[name*="pin" i], main input[name*="post" i], main input[placeholder*="pin" i]').first();
-    if ((await phoneInput.count()) > 0) await phoneInput.fill('123');
-    if ((await pinInput.count()) > 0) await pinInput.fill('12');
     const placeOrderBtn = page.getByRole('button', { name: /place order|pay|complete/i }).first();
-    if ((await placeOrderBtn.count()) > 0) {
-      await placeOrderBtn.click();
-      await page.waitForTimeout(120);
+    let invalidBlocked = false;
+    if ((await phoneInput.count()) > 0 && (await pinInput.count()) > 0 && (await placeOrderBtn.count()) > 0) {
+      const mainLoc = page.locator('main').first();
+      const beforeMainLines = await snapshotContainerLines(mainLoc);
+      await phoneInput.fill('123');
+      await pinInput.fill('12');
+      await page.waitForTimeout(80);
+      const btnDisabled = await placeOrderBtn.isDisabled().catch(() => false);
+      if (btnDisabled) {
+        await phoneInput.fill('9876543210');
+        await pinInput.fill('250002');
+        await page.waitForTimeout(80);
+        const validEnabled = !(await placeOrderBtn.isDisabled().catch(() => true));
+        await phoneInput.fill('123');
+        await pinInput.fill('12');
+        await page.waitForTimeout(80);
+        const stillDisabledOnInvalid = await placeOrderBtn.isDisabled().catch(() => false);
+        const notConfirmed = await page.evaluate(
+          () => !/order confirmed|thank you for your order/i.test(document.body.innerText || '')
+        );
+        invalidBlocked = validEnabled && stillDisabledOnInvalid && notConfirmed;
+      } else {
+        await placeOrderBtn.click({ timeout: 2500 }).catch(() => {});
+        await page.waitForTimeout(120);
+        const notConfirmed = await page.evaluate(
+          () => !/order confirmed|thank you for your order/i.test(document.body.innerText || '')
+        );
+        const valRes = await checkValidationResultInDom(page, mainLoc, {
+          beforeLines: beforeMainLines,
+          submitLoc: placeOrderBtn,
+          errorSource: 'valid|invalid|required|digit|10|6|enter|must|please|error',
+        });
+        invalidBlocked = notConfirmed && valRes.ok;
+      }
     }
-    const invalidBlocked = await page.evaluate(() => !/order confirmed|thank you for your order/i.test(document.body.innerText));
-    rec.record('FLOW-CHECKOUT-VALIDATION', 'Checkout blocks invalid phone/PIN submission', invalidBlocked);
+    rec.record('FLOW-CHECKOUT-VALIDATION', 'Checkout blocks invalid phone/PIN submission with validation feedback', invalidBlocked);
 
-    await page.goto(desktopSession.urlFor('/checkout/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(120);
+    await gotoRoute(page, desktopSession.urlFor('/checkout/'));
     const checkoutAliasOk = await page.evaluate(() => /razorpay/i.test(document.body.innerText) && document.body.innerText.includes('21,990'));
     rec.record('FLOW-CHECKOUT-ALIAS', '/checkout/ alias renders checkout when cart non-empty', checkoutAliasOk);
 
     // Empty cart guard
     await clearCartStorage(page);
-    await page.goto(desktopSession.urlFor('/1907-2/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(150);
+    await gotoRoute(page, desktopSession.urlFor('/1907-2/'));
     const emptyGuard1907 = await page.evaluate(() => window.location.pathname.includes('/cart') || /cart is currently empty|your cart is empty/i.test(document.body.innerText));
-    await page.goto(desktopSession.urlFor('/checkout/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(150);
+    await gotoRoute(page, desktopSession.urlFor('/checkout/'));
     const emptyGuardAlias = await page.evaluate(() => window.location.pathname.includes('/cart') || /cart is currently empty|your cart is empty/i.test(document.body.innerText));
     rec.record('FLOW-CHECKOUT-EMPTY-GUARD', 'Empty cart on /1907-2/ and /checkout/ redirects or shows empty-cart guard', emptyGuard1907 && emptyGuardAlias);
 
@@ -803,16 +1249,18 @@ export async function runInteractiveJourneys({
         localStorage.setItem(k, '{bad_json');
       }
     });
-    await page.goto(desktopSession.urlFor('/cart/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(140);
+    await gotoRoute(page, desktopSession.urlFor('/cart/'));
     const corruptRecovered = await page.evaluate(() => /cart is currently empty|return to shop|your cart is empty/i.test(document.body.innerText));
     rec.record('FLOW-CART-CORRUPT-JSON', 'Cart recovers gracefully from corrupted localStorage JSON', corruptRecovered);
   }
 
   // 5. Forms, Condition CTAs, About CTAs & My Account
   if (wantTier(1) || wantTier(2)) {
-    await page.goto(desktopSession.urlFor('/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(150);
+    await gotoRoute(page, desktopSession.urlFor('/'));
+    const homeSettledOk = await page.evaluate(() => {
+      const t = document.body.innerText || '';
+      return t.includes('7K+') && t.includes('83%') && !/\b2\s*K\+/.test(t);
+    });
 
     let alertTriggered = false;
     const onDialog = async (d) => {
@@ -825,14 +1273,23 @@ export async function runInteractiveJourneys({
     if ((await revForm.count()) > 0) {
       const revSubmit = revForm.getByRole('button', { name: /submit review/i }).first();
       await revSubmit.scrollIntoViewIfNeeded().catch(() => {});
-      // Empty submit blocked
-      await revSubmit.click();
+      // Empty submit blocked (requires validation triggered)
+      const beforeRevLines = await snapshotContainerLines(revForm);
+      await revSubmit.click({ timeout: 2500 }).catch(() => {});
       await page.waitForTimeout(100);
-      const emptyBlocked = await page.evaluate(() => !/thank you for your review|review submitted/i.test(document.body.innerText));
+      const notSubmittedEmpty = await page.evaluate(
+        () => !/thank you for your review|review submitted/i.test(document.body.innerText || '')
+      );
+      const emptyRevVal = await checkValidationResultInDom(page, revForm, {
+        beforeLines: beforeRevLines,
+        submitLoc: revSubmit,
+        errorSource: 'required|invalid|please|enter|consent|fill|must|error',
+      });
+      const emptyBlocked = notSubmittedEmpty && emptyRevVal.ok;
       rec.record('FLOW-REVIEW-EMPTY-BLOCKED', 'Leave a Review blocks empty required fields & missing consent', emptyBlocked);
 
-      // Rating boundary 1 Star vs 5 Stars
-      let ratingOk = true;
+      // Rating boundary 1 Star vs 5 Stars (zero vacuous pass)
+      let ratingOk = false;
       const ratingSelect = revForm.locator('select').first();
       if ((await ratingSelect.count()) > 0) {
         await ratingSelect.selectOption('1').catch(() => {});
@@ -841,69 +1298,185 @@ export async function runInteractiveJourneys({
         const v5 = await ratingSelect.inputValue().catch(() => '');
         ratingOk = v1 === '1' && v5 === '5';
       } else {
-        const starBtns = revForm.locator('button[aria-label*="star" i], button[aria-label*="1" i]');
-        if ((await starBtns.count()) >= 5) {
+        const starBtns = revForm.locator(
+          'button[aria-label*="star" i], button[aria-label*="rating" i], [role="radio"], input[type="radio"]'
+        );
+        const starCount = await starBtns.count();
+        if (starCount >= 5) {
+          const readStarState = () =>
+            revForm.evaluate((form) => {
+              const els = Array.from(
+                form.querySelectorAll('button[aria-label*="star" i], button[aria-label*="rating" i], [role="radio"], input[type="radio"]')
+              );
+              const states = els.map((el) => ({
+                pressed: el.getAttribute('aria-pressed'),
+                checked: el.getAttribute('aria-checked') || (el instanceof HTMLInputElement ? String(el.checked) : null),
+                cls: el.className || '',
+                html: el.innerHTML || '',
+              }));
+              return JSON.stringify({ states, formText: (form.innerText || '').replace(/\s+/g, ' ').trim() });
+            });
           await starBtns.nth(0).click();
+          await page.waitForTimeout(50);
+          const s1 = await readStarState();
           await starBtns.nth(4).click();
+          await page.waitForTimeout(50);
+          const s5 = await readStarState();
+          ratingOk = s1 !== s5;
         }
       }
       rec.record('FLOW-REVIEW-RATING-BOUNDS', 'Leave a Review supports 1 Star minimum and 5 Stars maximum rating', ratingOk);
 
-      const reviewEmail = revForm.locator('input[type="email"]').first();
-      await reviewEmail.fill('not-an-email');
-      await revSubmit.click();
-      await page.waitForTimeout(100);
-      const badBlocked = await page.evaluate(() => !/thank you for your review|review submitted/i.test(document.body.innerText));
+      // Reload / cleanly so prior empty-submit validation does not contaminate bad-email test
+      await gotoRoute(page, desktopSession.urlFor('/'));
+      const revForm2 = page.locator('main form').filter({ has: page.getByRole('button', { name: /submit review/i }) }).first();
+      const revSubmit2 = revForm2.getByRole('button', { name: /submit review/i }).first();
+      await revSubmit2.scrollIntoViewIfNeeded().catch(() => {});
 
-      const titleInput = revForm.locator('input[name*="title" i], input[placeholder*="title" i]').first();
-      const bodyInput = revForm.locator('textarea').first();
-      const nameInput = revForm.locator('input[name*="name" i], input[placeholder*="name" i]').first();
-      const consent = revForm.locator('input[type="checkbox"]').first();
-      if ((await titleInput.count()) > 0) await titleInput.fill('Great arch support');
-      if ((await bodyInput.count()) > 0) await bodyInput.fill('<script>alert(1)</script> Very comfortable for daily walking.');
-      if ((await nameInput.count()) > 0) await nameInput.fill('Priya Sharma');
-      await reviewEmail.fill('priya@example.in');
-      if ((await consent.count()) > 0 && !(await consent.isChecked().catch(() => true))) {
-        await consent.check().catch(() => {});
+      const ratingSelect2 = revForm2.locator('select').first();
+      if ((await ratingSelect2.count()) > 0) {
+        await ratingSelect2.selectOption('5').catch(() => {});
+      } else {
+        const starBtns2 = revForm2.locator(
+          'button[aria-label*="star" i], button[aria-label*="rating" i], [role="radio"], input[type="radio"]'
+        );
+        if ((await starBtns2.count()) >= 5) {
+          await starBtns2.nth(4).click().catch(() => {});
+        }
       }
-      await revSubmit.click();
-      await page.waitForTimeout(120);
-      const validReviewSubmitted = await page.evaluate(() =>
-        /thank you|submitted|received|under review|priya sharma/i.test(document.body.innerText)
-      );
+
+      const reviewEmail = revForm2.locator('input[type="email"]').first();
+      const titleInput = revForm2.locator('input[name*="title" i], input[placeholder*="title" i]').first();
+      const bodyInput = revForm2.locator('textarea').first();
+      const nameInput = revForm2.locator('input[name*="name" i], input[placeholder*="name" i]').first();
+      const consent = revForm2.locator('input[type="checkbox"]').first();
+
+      let badBlocked = false;
+      if ((await reviewEmail.count()) > 0) {
+        if ((await titleInput.count()) > 0) await titleInput.fill('Great arch support');
+        if ((await bodyInput.count()) > 0) await bodyInput.fill('Comfortable arch support for walking.');
+        if ((await nameInput.count()) > 0) await nameInput.fill('Priya Sharma');
+        if ((await consent.count()) > 0 && !(await consent.isChecked().catch(() => true))) {
+          await consent.check().catch(() => {});
+        }
+        const beforeRevBadLines = await snapshotContainerLines(revForm2);
+        await reviewEmail.fill('not-an-email');
+        await revSubmit2.click({ timeout: 2500 }).catch(() => {});
+        await page.waitForTimeout(100);
+        const notSubmittedBad = await page.evaluate(
+          () => !/thank you for your review|review submitted/i.test(document.body.innerText || '')
+        );
+        const badEmailVal = await checkValidationResultInDom(page, revForm2, {
+          beforeLines: beforeRevBadLines,
+          submitLoc: revSubmit2,
+          errorSource: 'valid|invalid|email|enter|please|error',
+        });
+        badBlocked = notSubmittedBad && badEmailVal.ok;
+      }
+      rec.record('FLOW-REVIEW-BAD-EMAIL', 'Home Leave a Review rejects invalid email format', badBlocked);
+
+      let validFormOk = false;
+      if ((await bodyInput.count()) > 0 && (await reviewEmail.count()) > 0) {
+        if ((await titleInput.count()) > 0) await titleInput.fill('Great arch support');
+        const longXssReview =
+          '<script>alert(1)</script> ' + 'Very comfortable arch support for all-day walking. '.repeat(10);
+        await bodyInput.fill(longXssReview);
+        if ((await nameInput.count()) > 0) await nameInput.fill('Priya Sharma');
+        await reviewEmail.fill('priya@example.in');
+        if ((await consent.count()) > 0 && !(await consent.isChecked().catch(() => true))) {
+          await consent.check().catch(() => {});
+        }
+        const beforeBodyLines = await snapshotContainerLines(page.locator('body'));
+        await revSubmit2.click();
+        await page.waitForTimeout(120);
+        const afterBodyLines = await snapshotContainerLines(page.locator('body'));
+        const beforeBodySet = new Set(beforeBodyLines);
+        const addedBodyLines = afterBodyLines.filter((line) => !beforeBodySet.has(line));
+        const submittedNewLine = addedBodyLines.some((line) =>
+          /thank you|submitted|received|under review|priya sharma/i.test(line)
+        );
+        const layoutSafe = await page.evaluate(() => {
+          const noOverflow = document.documentElement.scrollWidth <= document.documentElement.clientWidth;
+          const noInjectedScript = document.querySelectorAll('main script').length === 0;
+          return noOverflow && noInjectedScript;
+        });
+        validFormOk = submittedNewLine && layoutSafe;
+      }
       rec.record(
         'FLOW-REVIEW-FORM',
-        'Home Leave a Review validates bad email, escapes XSS, and accepts valid submission',
-        badBlocked && !alertTriggered && validReviewSubmitted
+        'Home Leave a Review accepts 500-char review, escapes XSS safely without layout overflow',
+        !alertTriggered && validFormOk
       );
     } else {
       rec.record('FLOW-REVIEW-EMPTY-BLOCKED', 'Leave a Review form present', false);
       rec.record('FLOW-REVIEW-RATING-BOUNDS', 'Leave a Review form present', false);
+      rec.record('FLOW-REVIEW-BAD-EMAIL', 'Leave a Review form present', false);
       rec.record('FLOW-REVIEW-FORM', 'Home Leave a Review form present', false);
     }
     page.off('dialog', onDialog);
 
-    // About Us Newsletter & CTAs
-    await page.goto(desktopSession.urlFor('/about-us/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(150);
+    // About Us Newsletter & Settled Counters & CTAs
+    await gotoRoute(page, desktopSession.urlFor('/about-us/'));
+    const aboutSettledOk = await page.evaluate(() => {
+      const t = document.body.innerText || '';
+      return t.includes('100%') && t.includes('24/7') && !/\b10\s*%/.test(t);
+    });
+    rec.record(
+      'FLOW-COUNTERS-SETTLED',
+      'Hero (7K+/83%) and About Us (100%/24/7) counters settle cleanly without stalling at 2K+ or 10%',
+      homeSettledOk && aboutSettledOk,
+      `home=${homeSettledOk}, about=${aboutSettledOk}`
+    );
+
     const newsInput = page.locator('main input[type="email"]').first();
     const newsBtn = page.locator('main').getByRole('button', { name: /join now|subscribe/i }).first();
+    let newsInvalidOk = false;
     let newsOk = false;
     if ((await newsInput.count()) > 0 && (await newsBtn.count()) > 0) {
-      await newsBtn.click();
+      const mainNewsLoc = page.locator('main').first();
+      const beforeEmptyLines = await snapshotContainerLines(mainNewsLoc);
+      await newsBtn.click({ timeout: 2500 }).catch(() => {});
       await page.waitForTimeout(80);
-      const emptyRejected = await page.evaluate(() => !document.body.innerText.includes('You have been successfully Subscribed!'));
-      await newsInput.fill('abc@');
-      await newsBtn.click();
-      await page.waitForTimeout(80);
-      const badRejected = await page.evaluate(() => !document.body.innerText.includes('You have been successfully Subscribed!'));
-      await newsInput.fill('  shopper@example.in  ');
-      await newsBtn.click();
-      await page.waitForTimeout(120);
-      const acceptedValid = await page.evaluate(() => document.body.innerText.includes('You have been successfully Subscribed!'));
-      newsOk = emptyRejected && badRejected && acceptedValid;
+      const notSubEmpty = await page.evaluate(
+        () => !document.body.innerText.includes('You have been successfully Subscribed!')
+      );
+      const emptyVal = await checkValidationResultInDom(page, mainNewsLoc, {
+        beforeLines: beforeEmptyLines,
+        submitLoc: newsBtn,
+        errorSource: 'valid|invalid|required|email|enter|please|error',
+      });
+      const emptyRejected = notSubEmpty && emptyVal.ok;
+
+      // Clean reload before malformed email check so empty-submit errors do not mask email validation
+      await gotoRoute(page, desktopSession.urlFor('/about-us/'));
+      const mainNewsLoc2 = page.locator('main').first();
+      const newsInput2 = page.locator('main input[type="email"]').first();
+      const newsBtn2 = page.locator('main').getByRole('button', { name: /join now|subscribe/i }).first();
+      let badRejected = false;
+      if ((await newsInput2.count()) > 0 && (await newsBtn2.count()) > 0) {
+        const beforeBadLines = await snapshotContainerLines(mainNewsLoc2);
+        await newsInput2.fill('abc@');
+        await newsBtn2.click({ timeout: 2500 }).catch(() => {});
+        await page.waitForTimeout(80);
+        const notSubBad = await page.evaluate(
+          () => !document.body.innerText.includes('You have been successfully Subscribed!')
+        );
+        const badVal = await checkValidationResultInDom(page, mainNewsLoc2, {
+          beforeLines: beforeBadLines,
+          submitLoc: newsBtn2,
+          errorSource: 'valid|invalid|email|enter|please|error',
+        });
+        badRejected = notSubBad && badVal.ok;
+        newsInvalidOk = emptyRejected && badRejected;
+
+        await newsInput2.fill('  shopper@example.in  ');
+        await newsBtn2.click();
+        await page.waitForTimeout(120);
+        newsOk = await page.evaluate(() => document.body.innerText.includes('You have been successfully Subscribed!'));
+      }
     }
-    rec.record('FLOW-ABOUT-NEWSLETTER', 'About Us newsletter rejects empty/abc@ & confirms trimmed valid email', newsOk);
+    rec.record('FLOW-ABOUT-NEWSLETTER-INVALID', 'About Us newsletter rejects empty and malformed (abc@) emails with validation', newsInvalidOk);
+    rec.record('FLOW-ABOUT-NEWSLETTER', 'About Us newsletter trims whitespace and confirms valid email subscription', newsOk);
 
     const aboutCta = page.locator('main a[href*="/products"]').first();
     let aboutCtaOk = false;
@@ -915,68 +1488,132 @@ export async function runInteractiveJourneys({
     rec.record('FLOW-ABOUT-CTAS', 'About Us CTAs navigate cleanly to /products/', aboutCtaOk);
 
     // Contact Us Form
-    await page.goto(desktopSession.urlFor('/contact-us/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(150);
+    await gotoRoute(page, desktopSession.urlFor('/contact-us/'));
     const cForm = page.locator('main form').first();
     const cEmail = cForm.locator('input[type="email"]').first();
     const cSubmit = cForm.getByRole('button', { name: /submit|send/i }).first();
+    const msgBox = cForm.locator('textarea').first();
     let blankBlocked = false;
+    let badEmailBlocked = false;
     let contactOk = false;
     let doubleSubmitOk = false;
-    if ((await cEmail.count()) > 0 && (await cSubmit.count()) > 0) {
-      const beforeContactText = await page.evaluate(() => document.body.innerText);
-      await cSubmit.click();
+    if ((await cEmail.count()) > 0 && (await cSubmit.count()) > 0 && (await msgBox.count()) > 0) {
+      const beforeBlankLines = await snapshotContainerLines(cForm);
+      await cSubmit.click({ timeout: 2500 }).catch(() => {});
       await page.waitForTimeout(100);
       const afterBlank = await page.evaluate(() => document.body.innerText);
-      blankBlocked = afterBlank === beforeContactText || !/thank you|submitted|inquiry received|message sent/i.test(afterBlank.replace(/reach out to us[\s\S]*?24 hours\./i, ''));
+      const blankVal = await checkValidationResultInDom(page, cForm, {
+        beforeLines: beforeBlankLines,
+        submitLoc: cSubmit,
+        errorSource: 'required|invalid|please|enter|must|error',
+      });
+      blankBlocked =
+        blankVal.ok &&
+        !/thank you|submitted|inquiry received|message sent/i.test(
+          afterBlank.replace(/reach out to us[\s\S]*?24 hours\./i, '')
+        );
 
-      await cEmail.fill('test@invalid');
-      await cSubmit.click();
-      await page.waitForTimeout(100);
-      const afterBad = await page.evaluate(() => document.body.innerText);
-      const badRejected = afterBad === beforeContactText || !/thank you|submitted|inquiry received|message sent/i.test(afterBad.replace(/reach out to us[\s\S]*?24 hours\./i, ''));
+      // Clean reload before invalid email check; fill Name and Message first so ONLY email is invalid
+      await gotoRoute(page, desktopSession.urlFor('/contact-us/'));
+      const cForm2 = page.locator('main form').first();
+      const cEmail2 = cForm2.locator('input[type="email"]').first();
+      const cSubmit2 = cForm2.getByRole('button', { name: /submit|send/i }).first();
+      const msgBox2 = cForm2.locator('textarea').first();
+      if ((await cEmail2.count()) > 0 && (await cSubmit2.count()) > 0 && (await msgBox2.count()) > 0) {
+        const textInputs2 = cForm2.locator('input[type="text"]');
+        if ((await textInputs2.count()) >= 2) {
+          await textInputs2.nth(0).fill('Aarav');
+          await textInputs2.nth(1).fill('Mehta');
+        } else if ((await textInputs2.count()) === 1) {
+          await textInputs2.nth(0).fill('Aarav Mehta');
+        }
+        await msgBox2.fill('Sizing inquiry');
+        const beforeBadEmailLines = await snapshotContainerLines(cForm2);
+        await cEmail2.fill('test@invalid');
+        await cSubmit2.click({ timeout: 2500 }).catch(() => {});
+        await page.waitForTimeout(100);
+        const afterBad = await page.evaluate(() => document.body.innerText);
+        const badEmailVal = await checkValidationResultInDom(page, cForm2, {
+          beforeLines: beforeBadEmailLines,
+          submitLoc: cSubmit2,
+          errorSource: 'valid|invalid|email|enter|please|error',
+        });
+        badEmailBlocked =
+          badEmailVal.ok &&
+          !/thank you|submitted|inquiry received|message sent/i.test(
+            afterBad.replace(/reach out to us[\s\S]*?24 hours\./i, '')
+          );
 
-      const textInputs = cForm.locator('input[type="text"]');
-      if ((await textInputs.count()) >= 2) {
-        await textInputs.nth(0).fill('Aarav');
-        await textInputs.nth(1).fill('Mehta');
-      } else if ((await textInputs.count()) === 1) {
-        await textInputs.nth(0).fill('Aarav Mehta');
+        if ((await textInputs2.count()) >= 2) {
+          await textInputs2.nth(0).fill('Aarav');
+          await textInputs2.nth(1).fill('Mehta');
+        } else if ((await textInputs2.count()) === 1) {
+          await textInputs2.nth(0).fill('Aarav Mehta');
+        }
+        await cEmail2.fill('aarav@example.in');
+        await msgBox2.fill('Sizing inquiry "quoted" ₹1,999 ' + 'A'.repeat(1975));
+        await cSubmit2.dblclick();
+        await page.waitForTimeout(150);
+        const contactPostSubmit = await page.evaluate(() => {
+          const cleaned = document.body.innerText.replace(/reach out to us[\s\S]*?24 hours\./i, '');
+          const confirmed = /thank you|submitted|received|sent|we.?ll get back/i.test(cleaned);
+          const noOverflow = document.documentElement.scrollWidth <= document.documentElement.clientWidth;
+          const confirmRe = /(thank you|inquiry received|message sent|we.?ll get back to you|submitted successfully)/i;
+          const leafConfirmNodes = Array.from(document.querySelectorAll('main *')).filter((el) => {
+            const txt = (el.innerText || '').trim();
+            if (!txt || !confirmRe.test(txt)) return false;
+            if (/reach out to us/i.test(txt)) return false;
+            return !Array.from(el.children).some((ch) => confirmRe.test(ch.innerText || ''));
+          });
+          return { confirmed, noOverflow, bannerCount: leafConfirmNodes.length };
+        });
+        contactOk = contactPostSubmit.confirmed && contactPostSubmit.noOverflow;
+        doubleSubmitOk = contactPostSubmit.confirmed && contactPostSubmit.bannerCount === 1;
       }
-      await cEmail.fill('aarav@example.in');
-      const msgBox = cForm.locator('textarea').first();
-      if ((await msgBox.count()) > 0) {
-        await msgBox.fill('Sizing inquiry ₹1,999 ' + 'A'.repeat(1800));
-      }
-      await cSubmit.dblclick();
-      await page.waitForTimeout(150);
-      const validConfirmed = await page.evaluate(() =>
-        /thank you|submitted|received|sent|we.?ll get back/i.test(document.body.innerText.replace(/reach out to us[\s\S]*?24 hours\./i, ''))
-      );
-      contactOk = badRejected && validConfirmed;
-      doubleSubmitOk = validConfirmed;
     }
     rec.record('FLOW-CONTACT-BLANK-REJECTED', 'Contact Us rejects empty required fields', blankBlocked);
-    rec.record('FLOW-CONTACT-FORM', 'Contact Us rejects invalid email & submits 2000-char valid inquiry', contactOk);
-    rec.record('FLOW-CONTACT-DOUBLE-SUBMIT', 'Contact Us double-submit produces single clean confirmation', doubleSubmitOk);
+    rec.record('FLOW-CONTACT-BAD-EMAIL', 'Contact Us rejects invalid email (test@invalid)', badEmailBlocked);
+    rec.record('FLOW-CONTACT-FORM', 'Contact Us submits 2000-char + special-char inquiry without overflow', contactOk);
+    rec.record('FLOW-CONTACT-DOUBLE-SUBMIT', 'Contact Us double-submit produces single clean confirmation banner', doubleSubmitOk);
 
-    // My Account & Lost Password validation
-    await page.goto(desktopSession.urlFor('/my-account/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(120);
+    // My Account & Lost Password validation (zero vacuous body.length>40 or static label match)
+    await gotoRoute(page, desktopSession.urlFor('/my-account/'));
     const loginBtn = page.getByRole('button', { name: /log in/i }).first();
     let accValOk = false;
     let accountOk = false;
     if ((await loginBtn.count()) > 0) {
-      await loginBtn.click();
+      const mainAccLoc = page.locator('main').first();
+      const beforeLoginLines = await snapshotContainerLines(mainAccLoc);
+      await loginBtn.click({ timeout: 2500 }).catch(() => {});
       await page.waitForTimeout(100);
-      accValOk = await page.evaluate(() => document.body.innerText.trim().length > 40);
-      await page.goto(desktopSession.urlFor('/my-account/lost-password/'), { waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(120);
+      const onMyAccount = new URL(page.url()).pathname.includes('/my-account');
+      const loginVal = await checkValidationResultInDom(page, mainAccLoc, {
+        beforeLines: beforeLoginLines,
+        submitLoc: loginBtn,
+        errorSource: 'required|invalid|enter|please|error|must',
+      });
+      const loginInvalidOk = onMyAccount && loginVal.ok;
+
+      await gotoRoute(page, desktopSession.urlFor('/my-account/lost-password/'));
       const resetBtn = page.getByRole('button', { name: /reset/i }).first();
-      if ((await resetBtn.count()) > 0) await resetBtn.click().catch(() => {});
+      let lostValOk = false;
+      if ((await resetBtn.count()) > 0) {
+        const mainLostLoc = page.locator('main').first();
+        const beforeLostLines = await snapshotContainerLines(mainLostLoc);
+        await resetBtn.click({ timeout: 2500 }).catch(() => {});
+        await page.waitForTimeout(100);
+        const onLost = new URL(page.url()).pathname.includes('/lost-password');
+        const lostVal = await checkValidationResultInDom(page, mainLostLoc, {
+          beforeLines: beforeLostLines,
+          submitLoc: resetBtn,
+          errorSource: 'required|invalid|enter|please|error|must',
+        });
+        lostValOk = onLost && lostVal.ok;
+      }
+      accValOk = loginInvalidOk && lostValOk;
       accountOk = await page.evaluate(() => /reset password|lost your password|username or email/i.test(document.body.innerText));
     }
-    rec.record('FLOW-ACCOUNT-VALIDATION', 'My Account & Lost Password handle empty/invalid submissions cleanly', accValOk && accountOk);
+    rec.record('FLOW-ACCOUNT-VALIDATION', 'My Account & Lost Password validate empty/invalid submissions cleanly', accValOk);
     rec.record('FLOW-ACCOUNT-LOST-PW', 'My Account login & Lost Password route render cleanly', accountOk);
 
     // All 7 condition routes without trailing slash + Shop Now CTAs
@@ -984,8 +1621,7 @@ export async function runInteractiveJourneys({
     let condCtasOk = true;
     for (const c of snapshot.conditions) {
       const noSlash = c.route.replace(/\/$/, '');
-      const res = await page.goto(desktopSession.urlFor(noSlash), { waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(80);
+      const res = await gotoRoute(page, desktopSession.urlFor(noSlash));
       if (!res || res.status() !== 200) noSlashOk = false;
       const hasShopCta = await page.evaluate(() => Boolean(document.querySelector('main a[href*="/product"]')));
       if (!hasShopCta) condCtasOk = false;
@@ -996,8 +1632,7 @@ export async function runInteractiveJourneys({
 
   // 6. Blogs Category Filtering, Edge Categories, Pagination, 404, URL Resilience, A11y, Back/Forward
   if (wantTier(1) || wantTier(2)) {
-    await page.goto(desktopSession.urlFor('/blogs/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(150);
+    await gotoRoute(page, desktopSession.urlFor('/blogs/'));
 
     const blogIndexOk = await page.evaluate(() => {
       const links = document.querySelectorAll('main a[href*="/blogs/"]').length;
@@ -1005,24 +1640,19 @@ export async function runInteractiveJourneys({
     });
     rec.record('FLOW-BLOG-INDEX', '/blogs/ renders blog cards with Read Post links', blogIndexOk);
 
-    // Filter 9 posts in 'Insoles for Specific Foot Conditions'
-    const countRenderedPosts = () =>
-      page.evaluate(() => {
-        const arts = document.querySelectorAll('main article').length;
-        if (arts > 0) return arts;
-        return new Set(
-          Array.from(document.querySelectorAll('main a[href*="/blogs/"]'))
-            .map((a) => a.getAttribute('href') || '')
-            .filter((h) => h && !h.includes('/blogs/page/') && h !== '/blogs/')
-        ).size;
-      });
+    const page1Hrefs = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('main a[href*="/blogs/"]'))
+        .map((a) => a.getAttribute('href') || '')
+        .filter((h) => h && !h.includes('/blogs/page/') && h !== '/blogs/')
+    );
 
+    // Filter 9 posts in 'Insoles for Specific Foot Conditions'
     const cat9Btn = page.locator('button, a').filter({ hasText: /Insoles for Specific Foot Conditions/i }).first();
     let catCount = 0;
     if ((await cat9Btn.count()) > 0) {
       await cat9Btn.click();
       await page.waitForTimeout(120);
-      catCount = await countRenderedPosts();
+      catCount = await countRenderedPosts(page);
     }
     rec.record('FLOW-BLOG-CAT-FILTER', 'Blog category filter displays exact 9 posts for Specific Foot Conditions', catCount === 9, `count=${catCount}`);
 
@@ -1040,14 +1670,14 @@ export async function runInteractiveJourneys({
       }
       await btn.click();
       await page.waitForTimeout(90);
-      const cnt = await countRenderedPosts();
+      const cnt = await countRenderedPosts(page);
       if (cnt !== expected) edgeCatsOk = false;
     }
     const uncatBtn = page.locator('button, a').filter({ hasText: /Uncategorized/i }).first();
     if ((await uncatBtn.count()) > 0) {
       await uncatBtn.click();
       await page.waitForTimeout(90);
-      const cnt = await countRenderedPosts();
+      const cnt = await countRenderedPosts(page);
       const has13Badge = await page.evaluate(() => /\b13\b/.test(document.body.innerText));
       if (cnt !== 13 && !(cnt >= 6 && has13Badge)) edgeCatsOk = false;
     } else {
@@ -1063,23 +1693,47 @@ export async function runInteractiveJourneys({
     );
     rec.record('FLOW-BLOG-EMPTY-CAT', 'Empty parent category (count: 0) excluded from blog filters', emptyCatExcluded);
 
-    // Pagination /blogs/page/2/, /blogs/page/99/, /blogs/page/0/
-    await page.goto(desktopSession.urlFor('/blogs/page/2/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(120);
-    const page2Ok = (await countRenderedPosts()) > 0;
-    await page.goto(desktopSession.urlFor('/blogs/page/99/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(100);
-    const page99Ok = await page.evaluate(() => document.body.innerText.trim().length > 40);
-    await page.goto(desktopSession.urlFor('/blogs/page/0/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(100);
-    const page0Ok = await page.evaluate(() => document.body.innerText.trim().length > 40);
-    rec.record('FLOW-BLOG-PAGINATION', 'Blog pagination /blogs/page/2/, /page/99/ & /page/0/ handle cleanly', page2Ok && page99Ok && page0Ok);
+    // Pagination /blogs/page/2/ (distinct posts from page 1) & bounds (/page/99/, /page/0/)
+    await gotoRoute(page, desktopSession.urlFor('/blogs/page/2/'));
+    const page2Count = await countRenderedPosts(page);
+    const page2Hrefs = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('main a[href*="/blogs/"]'))
+        .map((a) => a.getAttribute('href') || '')
+        .filter((h) => h && !h.includes('/blogs/page/') && h !== '/blogs/')
+    );
+    const page1Set = new Set(page1Hrefs);
+    const page2Distinct = page2Count > 0 && page2Hrefs.some((h) => !page1Set.has(h));
+    rec.record(
+      'FLOW-BLOG-PAGINATION',
+      'Blog pagination /blogs/page/2/ renders distinct posts from page 1',
+      page2Distinct,
+      `page2Count=${page2Count}`
+    );
+
+    await gotoRoute(page, desktopSession.urlFor('/blogs/page/99/'));
+    const page99Count = await countRenderedPosts(page);
+    const page99Ok = await page.evaluate((cnt) => {
+      const mainText = (document.querySelector('main')?.innerText || '').trim();
+      return mainText.length > 20 && (cnt > 0 || /no posts|not found|404|back to blogs/i.test(mainText));
+    }, page99Count);
+    await gotoRoute(page, desktopSession.urlFor('/blogs/page/0/'));
+    const page0Count = await countRenderedPosts(page);
+    const page0Ok = await page.evaluate((cnt) => {
+      const mainText = (document.querySelector('main')?.innerText || '').trim();
+      return mainText.length > 20 && (cnt > 0 || /no posts|not found|404|back to blogs/i.test(mainText));
+    }, page0Count);
+    rec.record(
+      'FLOW-BLOG-PAGINATION-BOUNDS',
+      'Out-of-bounds pagination /blogs/page/99/ & /page/0/ clamp or render friendly empty state cleanly',
+      page99Ok && page0Ok,
+      `page99Ok=${page99Ok}, page0Ok=${page0Ok}`
+    );
 
     // Duplicate-prefix slugs #47 & #48
-    await page.goto(desktopSession.urlFor('/blogs/why-do-feet-start-hurting-in-old-age-understanding-foot-pain-comfort-solutions-2/'), { waitUntil: 'domcontentloaded' });
+    await gotoRoute(page, desktopSession.urlFor('/blogs/why-do-feet-start-hurting-in-old-age-understanding-foot-pain-comfort-solutions-2/'));
     await page.waitForSelector('main h1', { timeout: 5000 }).catch(() => {});
     const t47 = await page.evaluate(() => document.body.innerText);
-    await page.goto(desktopSession.urlFor('/blogs/why-do-feet-start-hurting-in-old-age-understanding-foot-pain-comfort-solutions/'), { waitUntil: 'domcontentloaded' });
+    await gotoRoute(page, desktopSession.urlFor('/blogs/why-do-feet-start-hurting-in-old-age-understanding-foot-pain-comfort-solutions/'));
     await page.waitForSelector('main h1', { timeout: 5000 }).catch(() => {});
     const t48 = await page.evaluate(() => document.body.innerText);
     rec.record(
@@ -1090,8 +1744,7 @@ export async function runInteractiveJourneys({
     );
 
     // Non-existent blog slug
-    await page.goto(desktopSession.urlFor('/blogs/does-not-exist-999/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(120);
+    await gotoRoute(page, desktopSession.urlFor('/blogs/does-not-exist-999/'));
     const blog404Ok = await page.evaluate(() => {
       const t = document.body.innerText;
       return /404|not found/i.test(t) && Boolean(document.querySelector('a[href*="/blogs"], a[href="/"]'));
@@ -1099,16 +1752,14 @@ export async function runInteractiveJourneys({
     rec.record('FLOW-BLOG-404-SLUG', 'Non-existent blog slug renders friendly 404 recovery with link back', blog404Ok);
 
     // Unknown 404 route recovery
-    await page.goto(desktopSession.urlFor('/non-existent-route-xyz/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(120);
+    await gotoRoute(page, desktopSession.urlFor('/non-existent-route-xyz/'));
     const has404Recovery = await page.evaluate(() =>
       /404|not found/i.test(document.body.innerText) && Boolean(document.querySelector('a[href="/"], a[href="/products/"]'))
     );
     rec.record('FLOW-404-RECOVERY', 'Unknown route renders friendly 404 recovery with Home/Products link', has404Recovery);
 
     // Keyboard & semantic landmarks
-    await page.goto(desktopSession.urlFor('/'), { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(120);
+    await gotoRoute(page, desktopSession.urlFor('/'));
     await page.keyboard.press('Tab');
     const a11yOk = await page.evaluate(() => {
       const hasMain = Boolean(document.querySelector('main'));
@@ -1144,7 +1795,7 @@ export async function runInteractiveJourneys({
     const upperOk = upperRes && upperRes.status() === 200 && (await page.evaluate(() => document.body.innerText.trim().length > 40));
     rec.record('FLOW-URL-RESILIENCE', 'UTM query params preserved & uppercase route handled gracefully', utmOk && upperOk);
 
-    // Canvas reverse scroll check (90% -> 10%)
+    // Canvas reverse scroll check (90% -> 10%, using direct canvas.toDataURL + non-occluded fallback)
     await gotoRoute(page, desktopSession.urlFor('/'));
     await page.waitForTimeout(150);
     const canvasLoc = page.locator('canvas').first();
@@ -1160,11 +1811,11 @@ export async function runInteractiveJourneys({
       });
       await page.evaluate((y) => window.scrollTo(0, y), range.y90);
       await page.waitForTimeout(200);
-      const s90 = await canvasLoc.screenshot({ type: 'png' }).catch(() => null);
+      const s90 = await sampleCanvasSignature(page, 0);
       await page.evaluate((y) => window.scrollTo(0, y), range.y10);
       await page.waitForTimeout(200);
-      const s10 = await canvasLoc.screenshot({ type: 'png' }).catch(() => null);
-      revCanvasOk = Boolean(s90 && s10 && Buffer.compare(s90, s10) !== 0);
+      const s10 = await sampleCanvasSignature(page, 0);
+      revCanvasOk = Boolean(s90 && s10 && s90 !== s10);
     }
     rec.record('FLOW-CANVAS-REVERSE-SCROLL', 'Fast reverse scroll (90% -> 10%) rewinds ArchLabScrub canvas frame', revCanvasOk);
 
@@ -1187,8 +1838,8 @@ export async function runInteractiveJourneys({
     });
     const vPage = await vidSession.context.newPage();
     await vPage.route('**/*.webm', (route) => route.abort('blockedbyclient'));
-    await vPage.goto(vidSession.urlFor('/'), { waitUntil: 'domcontentloaded' });
-    await vPage.waitForTimeout(300);
+    await gotoRoute(vPage, vidSession.urlFor('/'));
+    await vPage.waitForTimeout(200);
     const vCount = await vPage.locator('video').count();
     let vFallbackOk = vCount >= 1;
     if (vCount >= 1) {
@@ -1244,14 +1895,14 @@ export async function runInteractiveJourneys({
     if ((await ultBtn.count()) > 0) {
       await ultBtn.click();
       await page.waitForTimeout(100);
-      ultOk = (await page.locator('main article, main a[href*="/blogs/"]').count()) > 0;
+      ultOk = (await countRenderedPosts(page)) === 11;
     }
     await gotoRoute(page, desktopSession.urlFor('/blogs/eva-foam-shoe-sole-pros-limits-who-it-suits/'));
     const postOk = await page.evaluate(() => document.body.innerText.includes('EVA Foam Shoe Sole'));
     const hdrBlogs = page.locator('header a[href*="/blogs"]');
     await safeClick(hdrBlogs);
     await page.waitForTimeout(100);
-    rec.record('T3-03', 'F13xF4: Blog category filter -> post detail -> header Blogs return', ultOk && postOk && new URL(page.url()).pathname.includes('/blogs'));
+    rec.record('T3-03', 'F13xF4: Blog category filter -> post detail -> header Blogs return', ultOk && postOk && new URL(page.url()).pathname.replace(/\/+$/, '') === '/blogs');
 
     // T3-04: F4 x F10 x F3: Mobile drawer -> condition nav -> Home logo -> scroll ArchLabScrub canvas (checked in mobile session below too, verified here on 390x844)
     // T3-05: F3 x F5 x F6: Reduced motion -> #medical-condition -> Comparison Table filter -> 3 Home FAQs (executed in Reduced Motion session below)
@@ -1332,8 +1983,9 @@ export async function runInteractiveJourneys({
     const hdrAbout = page.locator('header a[href*="about-us"]').first();
     if ((await hdrAbout.count()) > 0) await hdrAbout.click();
     await page.waitForTimeout(150);
+    const aboutPathOk = new URL(page.url()).pathname.includes('about-us');
     const aboutCntOk = await page.evaluate(() => document.body.innerText.includes('100%') && document.body.innerText.includes('24/7'));
-    rec.record('T3-10', 'F11xF6: Home (7K+/83%) -> About Us (100%/24/7) counters verified', homeCntOk && aboutCntOk);
+    rec.record('T3-10', 'F11xF6: Home (7K+/83%) -> About Us (100%/24/7) counters verified', homeCntOk && aboutPathOk && aboutCntOk);
 
     // T3-11: F12 x F14: Contact Us email consistency with Privacy Policy §8
     await gotoRoute(page, desktopSession.urlFor('/contact-us/'));
@@ -1348,13 +2000,14 @@ export async function runInteractiveJourneys({
     const royal12 = await page.evaluate(() => document.querySelectorAll('a[href*="royal-elementor-addons"]').length);
     rec.record('T3-12', 'F5xF10: Morton’s Neuroma Download Table emits genuine export & 0 royal links', dl12.ok && royal12 === 0, dl12.detail);
 
-    // T3-13: F7 x F9: /shop/ -> MCR UK 7 -> /checkout/ -> clear cart -> /checkout/ guard
+    // T3-13: F7 x F9: /shop/ -> MCR UK 7 Black -> /checkout/ -> clear cart -> /checkout/ guard
     await clearCartStorage(page);
     await gotoRoute(page, desktopSession.urlFor('/shop/'));
     const mcrLink = page.locator('main a[href*="mcr-upper-corrective-orthotic-insoles"]').first();
     if ((await mcrLink.count()) > 0) await mcrLink.click();
     await page.waitForTimeout(120);
     await selectAttributeOption(page, /^\s*UK\s*7\s*$/i);
+    await selectAttributeOption(page, /^\s*Black\s*$/i);
     await clickAddToCart(page);
     await gotoRoute(page, desktopSession.urlFor('/checkout/'));
     const chkPopOk = await page.evaluate(() => document.body.innerText.includes('2,199'));
@@ -1430,7 +2083,7 @@ export async function runInteractiveJourneys({
 
     // T3-18: F16 x F2 x F3: Multi-viewport 1440x900 -> 390x844 Scroll + Canvas + Overflow sweep
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto(desktopSession.urlFor('/'), { waitUntil: 'domcontentloaded' });
+    await gotoRoute(page, desktopSession.urlFor('/'));
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
     await page.waitForTimeout(120);
     const deskOk18 = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
@@ -1522,14 +2175,15 @@ export async function runInteractiveJourneys({
     const bCat = page.locator('button, a').filter({ hasText: /Insoles for Specific Foot Conditions/i });
     await safeClick(bCat);
     await page.waitForTimeout(100);
-    const b9 = await page.evaluate(() => document.querySelectorAll('main article').length || document.querySelectorAll('main a[href*="/blogs/"]').length);
+    const b9 = await countRenderedPosts(page);
     await gotoRoute(page, desktopSession.urlFor('/blogs/page/2/'));
+    const page2Count06 = await countRenderedPosts(page);
     await gotoRoute(page, desktopSession.urlFor('/blogs/shoe-sole-flats-sandals-work-shoes/'));
     const bPostOk = await page.evaluate(() => document.body.innerText.includes('Ladies Shoe Sole'));
     const clickedProd06 = await safeClick(page.locator('header a[href*="/products"]'));
     await page.waitForTimeout(100);
-    const t406Ok = b9 >= 9 && bPostOk && clickedProd06 && new URL(page.url()).pathname.includes('/products');
-    rec.record('T4-06', 'Blog Researcher -> category (9) -> page 2 -> post -> Products', t406Ok);
+    const t406Ok = b9 === 9 && page2Count06 > 0 && bPostOk && clickedProd06 && new URL(page.url()).pathname.includes('/products');
+    rec.record('T4-06', 'Blog Researcher -> category (9) -> page 2 -> post -> Products', t406Ok, `b9=${b9}, page2=${page2Count06}`);
 
     // T4-07: Invalid-Input & Edge-Case Shopper
     await clearCartStorage(page);
@@ -1572,6 +2226,7 @@ export async function runInteractiveJourneys({
     });
     await gotoRoute(page, desktopSession.urlFor('/contact-us/'));
     const cf09 = page.locator('main form').first();
+    const beforeSub09Lines = await snapshotContainerLines(page.locator('main').first());
     if ((await cf09.locator('input[type="email"]').count()) > 0) {
       const ti = cf09.locator('input[type="text"]');
       if ((await ti.count()) >= 2) { await ti.nth(0).fill('Care'); await ti.nth(1).fill('Giver'); }
@@ -1580,7 +2235,16 @@ export async function runInteractiveJourneys({
       await cf09.getByRole('button', { name: /submit|send/i }).first().click();
       await page.waitForTimeout(120);
     }
-    const sub09 = await page.evaluate(() => /thank you|submitted|received|sent/i.test(document.body.innerText));
+    const afterSub09Lines = await snapshotContainerLines(page.locator('main').first());
+    const beforeSub09Set = new Set(beforeSub09Lines);
+    const addedSub09Lines = afterSub09Lines.filter((line) => !beforeSub09Set.has(line));
+    const sub09 = await page.evaluate((added) => {
+      const cleaned = (document.body.innerText || '').replace(/reach out to us[\s\S]*?24 hours\./i, '');
+      return (
+        added.some((line) => /thank you|submitted|received|sent/i.test(line)) ||
+        /thank you|submitted|received|sent|inquiry received|message sent|we.?ll get back/i.test(cleaned)
+      );
+    }, addedSub09Lines);
     rec.record('T4-09', 'Caregiver checks Arthritis MCR fix, Morton’s Neuroma & submits Contact inquiry', ar09 && mn09 && sub09);
 
     // T4-10: Family Multi-Size Household Order
@@ -1665,25 +2329,62 @@ export async function runInteractiveJourneys({
     // Mobile drawer closes cleanly on resize to desktop (T2-F04-04)
     if (wantTier(2)) {
       let resizeCloseOk = false;
+      const countOpenDrawerSignals = () =>
+        mPage.evaluate(() => {
+          const expandedBtn = Boolean(document.querySelector('header button[aria-expanded="true"]'));
+          const openMobileNav = Array.from(
+            document.querySelectorAll('#mobile-nav, [data-mobile-menu], [role="dialog"][aria-label*="menu" i], [role="dialog"][aria-label*="nav" i], header aside')
+          ).filter((el) => {
+            const r = el.getBoundingClientRect();
+            const cs = getComputedStyle(el);
+            return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden';
+          }).length;
+          const visibleMenuNavLinks = Array.from(
+            document.querySelectorAll('a[href*="/about-us"], a[href*="/contact-us"]')
+          ).filter((el) => {
+            const r = el.getBoundingClientRect();
+            const cs = getComputedStyle(el);
+            return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden';
+          }).length;
+          const bodyLocked = getComputedStyle(document.body).overflow === 'hidden';
+          return { expandedBtn, openMobileNav, visibleMenuNavLinks, bodyLocked };
+        });
+
+      const beforeOpen = await countOpenDrawerSignals();
+      let drawerOpened = false;
       if ((await menuBtn.count()) > 0 && (await menuBtn.isVisible().catch(() => false))) {
         await menuBtn.click();
-        await mPage.waitForTimeout(120);
+        await mPage.waitForTimeout(150);
+        const afterOpen = await countOpenDrawerSignals();
+        drawerOpened =
+          afterOpen.expandedBtn ||
+          afterOpen.openMobileNav > beforeOpen.openMobileNav ||
+          afterOpen.visibleMenuNavLinks > beforeOpen.visibleMenuNavLinks ||
+          afterOpen.bodyLocked;
       }
-      await mPage.setViewportSize({ width: 1440, height: 900 });
-      await mPage.waitForTimeout(150);
-      resizeCloseOk = await mPage.evaluate(() => {
-        const expandedMenuBtn = document.querySelector('header button[aria-expanded="true"]');
-        const openMobileNav = Array.from(
-          document.querySelectorAll('#mobile-nav, [data-mobile-menu], [role="dialog"][aria-label*="menu" i], [role="dialog"][aria-label*="nav" i]')
-        ).filter((el) => {
-          const r = el.getBoundingClientRect();
-          const cs = getComputedStyle(el);
-          return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden';
+
+      if (drawerOpened) {
+        await mPage.setViewportSize({ width: 1440, height: 900 });
+        await mPage.waitForTimeout(150);
+        resizeCloseOk = await mPage.evaluate(() => {
+          const expandedMenuBtn = document.querySelector('header button[aria-expanded="true"]');
+          const openMobileNav = Array.from(
+            document.querySelectorAll('#mobile-nav, [data-mobile-menu], [role="dialog"][aria-label*="menu" i], [role="dialog"][aria-label*="nav" i]')
+          ).filter((el) => {
+            const r = el.getBoundingClientRect();
+            const cs = getComputedStyle(el);
+            return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden';
+          });
+          const bodyLocked = getComputedStyle(document.body).overflow === 'hidden';
+          return !expandedMenuBtn && openMobileNav.length === 0 && !bodyLocked;
         });
-        const bodyLocked = getComputedStyle(document.body).overflow === 'hidden';
-        return !expandedMenuBtn && openMobileNav.length === 0 && !bodyLocked;
-      });
-      rec.record('FLOW-MOBILE-DRAWER-RESIZE', 'Mobile drawer closes cleanly on resize 390px -> 1440px', resizeCloseOk);
+      }
+      rec.record(
+        'FLOW-MOBILE-DRAWER-RESIZE',
+        'Mobile drawer opens on 390px and closes cleanly on resize 390px -> 1440px',
+        drawerOpened && resizeCloseOk,
+        `opened=${drawerOpened}, closedOnResize=${resizeCloseOk}`
+      );
       await mPage.setViewportSize({ width: 390, height: 844 });
     }
 
@@ -1734,17 +2435,33 @@ export async function runInteractiveJourneys({
     rec.record('FLOW-REDUCED-MOTION', 'prefers-reduced-motion: reduce renders visible hero & settled 7K+/83% counters', rmOk);
 
     if (wantTier(3)) {
+      await rPage.evaluate(() => window.scrollTo(0, 0));
+      const yBefore = await rPage.evaluate(() => window.scrollY);
       const anch = rPage.locator('main a[href*="#medical-condition"]').first();
-      if ((await anch.count()) > 0) await anch.click();
-      await rPage.waitForTimeout(120);
+      let anchMoved = false;
+      if ((await anch.count()) > 0) {
+        await anch.click();
+        await rPage.waitForTimeout(150);
+        const yAfter = await rPage.evaluate(() => window.scrollY);
+        anchMoved = yAfter > yBefore + 100;
+      }
       const tblFilterOk = await runTableFilterCheck(rPage);
       const faqBtns = rPage.locator('main button').filter({ hasText: '?' });
       let faq3Ok = (await faqBtns.count()) >= 3;
-      for (let i = 0; i < Math.min(await faqBtns.count(), 3); i += 1) {
-        await faqBtns.nth(i).click();
-        await rPage.waitForTimeout(40);
+      if (faq3Ok) {
+        for (let i = 0; i < 3; i += 1) {
+          await faqBtns.nth(i).click();
+          await rPage.waitForTimeout(40);
+          const exp = await faqBtns.nth(i).getAttribute('aria-expanded');
+          if (exp !== 'true') faq3Ok = false;
+        }
       }
-      rec.record('T3-05', 'F3xF5xF6: Reduced-motion anchor -> Comparison Table filter -> 3 Home FAQs', rmOk && tblFilterOk && faq3Ok);
+      rec.record(
+        'T3-05',
+        'F3xF5xF6: Reduced-motion anchor -> Comparison Table filter -> 3 Home FAQs',
+        rmOk && anchMoved && tblFilterOk && faq3Ok,
+        `rm=${rmOk}, anchMoved=${anchMoved}, tbl=${tblFilterOk}, faq3=${faq3Ok}`
+      );
     }
 
     await rPage.close();

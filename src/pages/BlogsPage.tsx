@@ -249,12 +249,12 @@ export function BlogsPage() {
                 >
                   <Link
                     to={post.path}
-                    className="relative block aspect-[16/10] overflow-hidden bg-[#EAE4D7]"
+                    className="relative flex aspect-[16/10] items-center justify-center overflow-hidden bg-[#12161F] p-2"
                   >
                     <img
                       src={post.featuredImageUrl}
                       alt={post.featuredImageAlt}
-                      className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                      className="h-full w-full object-contain transition duration-300 group-hover:brightness-105"
                     />
                   </Link>
 

@@ -67,37 +67,41 @@ export function BlogPostPage() {
     const anchor = target?.closest('a');
     if (!anchor) return;
 
-    const href = anchor.getAttribute('href');
+    const href = anchor.getAttribute('href')?.trim();
     if (!href) return;
     if (anchor.hasAttribute('download')) return;
-    if (anchor.target && anchor.target !== '_self') return;
     if (/^(mailto:|tel:|sms:|javascript:)/i.test(href)) return;
 
     if (href.startsWith('#')) {
       event.preventDefault();
       const targetId = href.slice(1);
-      const targetEl = document.getElementById(targetId);
+      const targetEl = targetId ? document.getElementById(targetId) : null;
       if (targetEl) {
         scrollTo(targetEl, { offset: -92, duration: 0.55 });
       }
       return;
     }
 
-    let targetPath = href;
-    if (/^https?:\/\//i.test(href)) {
+    let targetPath: string | null = null;
+    if (/^(https?:)?\/\//i.test(href)) {
       try {
-        const url = new URL(href);
+        const url = new URL(href, window.location.href);
         if (url.origin !== window.location.origin) return;
         targetPath = `${url.pathname}${url.search}${url.hash}`;
       } catch {
         return;
       }
+    } else if (href.startsWith('/')) {
+      targetPath = href;
     }
 
-    if (targetPath.startsWith('/')) {
+    if (targetPath && targetPath.startsWith('/')) {
       event.preventDefault();
       navigate(targetPath);
+      return;
     }
+
+    if (anchor.target && anchor.target !== '_self') return;
   };
 
   return (
@@ -154,11 +158,11 @@ export function BlogPostPage() {
             </span>
           </div>
 
-          <div className="mt-8 overflow-hidden rounded-3xl border border-white/12 bg-charcoal shadow-2xl">
+          <div className="mt-8 overflow-hidden rounded-3xl border border-white/12 bg-charcoal p-2 shadow-2xl sm:p-3">
             <img
               src={post.featuredImageUrl}
               alt={post.featuredImageAlt}
-              className="aspect-[16/9] max-h-[460px] w-full object-cover"
+              className="mx-auto h-auto max-h-[540px] w-full object-contain"
             />
           </div>
         </div>
@@ -269,11 +273,11 @@ export function BlogPostPage() {
                   to={rel.path}
                   className="group flex min-w-0 flex-col overflow-hidden rounded-3xl border border-white/10 bg-obsidian transition hover:-translate-y-1 hover:border-teal/50"
                 >
-                  <div className="aspect-[16/10] overflow-hidden bg-charcoal">
+                  <div className="flex aspect-[16/10] items-center justify-center overflow-hidden bg-[#12161F] p-2">
                     <img
                       src={rel.featuredImageUrl}
                       alt={rel.featuredImageAlt}
-                      className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                      className="h-full w-full object-contain transition duration-300 group-hover:brightness-105"
                     />
                   </div>
                   <div className="flex flex-1 flex-col justify-between p-5">

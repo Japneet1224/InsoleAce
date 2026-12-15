@@ -22,7 +22,7 @@ Opaque-box, requirement-driven Playwright + Node.js v24 ESM verification suite f
 3. `process.env.NODE_PATH`
 4. `%LOCALAPPDATA%\npm-cache\_npx\<hash>\node_modules\playwright` (including `705bc6b22212b352`, `e41f203b7505f1fb`, and dynamic `_npx` cache scan)
 
-Chromium executable resolution falls back to `%LOCALAPPDATA%\ms-playwright\chromium_headless_shell-*` / `chromium-*` (e.g. `chromium-1243`), and Chromium is always launched with `--log-file=<outDir>\chromium.log` so the workspace `debug.log` is never touched.
+Chromium executable resolution falls back to `%LOCALAPPDATA%\ms-playwright\chromium_headless_shell-*` / `chromium-*` (e.g. `chromium-1243`). `launchBrowser` sets `cwd = <outDir>`, `CHROME_LOG_FILE`, and `--log-file=<outDir>\chromium.log`, so on Windows `chrome-headless-shell` writes its logs to `<outDir>\debug.log` (while `<outDir>\chromium.log` is also created) and the workspace root `debug.log` is never touched.
 
 ## Running the Suite
 
@@ -45,7 +45,7 @@ node tests/e2e/tier1_content_parity.mjs --dist c:\Users\japne\Desktop\Insoleace\
 - `--dist <dir>`: Static build directory served via virtual host `http://insoleace.local`
 - `--url <origin>`: Live HTTP origin (Mode B)
 - `--snapshot <dir>`: Override live snapshot directory (`INSOLEACE_SNAPSHOT_DIR`)
-- `--out <dir>`: Output directory (`report.json`, `summary.md`, `screenshots/`, `chromium.log`)
+- `--out <dir>`: Output directory (`report.json`, `summary.md`, `screenshots/`, `debug.log`, `chromium.log`)
 - `--tier <1|2|3|4|all>`: Tier filter for interactive journeys and matrix evaluation
 - `--suite <parity|smoke|flows|motion|all>`: Comma-separated suite filter
 - `--route <path>`: Single route filter for targeted debugging
@@ -63,4 +63,4 @@ node tests/e2e/tier1_content_parity.mjs --dist c:\Users\japne\Desktop\Insoleace\
 
 Before running against a production `dist/`, verify the suite itself using:
 1. Syntax check: `Get-ChildItem tests/e2e/*.mjs | ForEach-Object { node --check $_.FullName }`
-2. Synthetic green & defect-injected fixtures in a temporary directory (`--dist <tmp>/green_dist --out <tmp>/out_green` and `--dist <tmp>/bad_dist --out <tmp>/out_bad`) to verify deterministic `0` vs `1` exit codes without touching `dist/` or `debug.log`.
+2. Synthetic green & defect-injected fixtures in a temporary directory (`--dist <tmp>/green_dist --out <tmp>/out_green` and `--dist <tmp>/bad_dist --out <tmp>/out_bad`) to verify deterministic `0` vs `1` exit codes without touching `dist/` or the workspace root `debug.log`.

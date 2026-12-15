@@ -27,7 +27,7 @@ const MATRIX_SPEC = [
 
   { id: 'T1-F03-01', tier: 1, feature: 'F03', match: ['INSPECT-SMOOTH-desktop-/', 'INSPECT-SMOOTH-mobile-/', 'FLOW-ANCHOR-SCROLL'] },
   { id: 'T1-F03-02', tier: 1, feature: 'F03', match: ['INSPECT-CANVAS-desktop-/', 'INSPECT-CANVAS-mobile-/'] },
-  { id: 'T1-F03-03', tier: 1, feature: 'F03', match: ['PARITY-HOME-HERO', 'PARITY-ABOUT'] },
+  { id: 'T1-F03-03', tier: 1, feature: 'F03', match: ['PARITY-HOME-HERO', 'PARITY-ABOUT-COUNTERS'] },
   { id: 'T1-F03-04', tier: 1, feature: 'F03', match: ['INSPECT-MOTION-DELTAS-desktop-/', 'INSPECT-REVEAL-VISIBLE-desktop-/', 'INSPECT-REVEAL-VISIBLE-desktop-/about-us/'] },
   { id: 'T1-F03-05', tier: 1, feature: 'F03', match: ['INSPECT-TYPOGRAPHY-desktop-/', 'INSPECT-TYPOGRAPHY-mobile-/'] },
 
@@ -46,18 +46,18 @@ const MATRIX_SPEC = [
   { id: 'T1-F06-01', tier: 1, feature: 'F06', match: ['PARITY-HOME-HERO', 'FLOW-HOME-HERO-CTAS'] },
   { id: 'T1-F06-02', tier: 1, feature: 'F06', match: ['PARITY-HOME-MAKERS', 'PARITY-HOME-CARDS'] },
   { id: 'T1-F06-03', tier: 1, feature: 'F06', match: ['PARITY-HOME-CARDS', 'FLOW-HOME-SOLEMATE-LINKS'] },
-  { id: 'T1-F06-04', tier: 1, feature: 'F06', match: ['PARITY-HOME-CARDS'] },
+  { id: 'T1-F06-04', tier: 1, feature: 'F06', match: ['PARITY-HOME-CARDS', 'FLOW-HOME-CONDITION-LINKS'] },
   { id: 'T1-F06-05', tier: 1, feature: 'F06', match: ['PARITY-HOME-REVIEWS', 'FLOW-REVIEW-FORM'] },
 
   { id: 'T1-F07-01', tier: 1, feature: 'F07', match: ['PARITY-ARCHIVE-/products/', 'FLOW-ARCHIVE-/products/'] },
   { id: 'T1-F07-02', tier: 1, feature: 'F07', match: ['PARITY-ARCHIVE-/product-category/foot-orthotic/', 'PARITY-TITLE-/product-category/foot-orthotic/'] },
   { id: 'T1-F07-03', tier: 1, feature: 'F07', match: ['PARITY-ARCHIVE-/shop/', 'FLOW-ARCHIVE-/shop/'] },
-  { id: 'T1-F07-04', tier: 1, feature: 'F07', match: ['FLOW-ARCHIVE-SORT'] },
-  { id: 'T1-F07-05', tier: 1, feature: 'F07', match: ['FLOW-ARCHIVE-SORT'] },
+  { id: 'T1-F07-04', tier: 1, feature: 'F07', match: ['FLOW-ARCHIVE-SORT-ASC'] },
+  { id: 'T1-F07-05', tier: 1, feature: 'F07', match: ['FLOW-ARCHIVE-SORT-DESC'] },
 
   { id: 'T1-F08-01', tier: 1, feature: 'F08', match: ['PARITY-PDP-375', 'FLOW-EVA-GALLERY'] },
   { id: 'T1-F08-02', tier: 1, feature: 'F08', match: ['PARITY-PDP-364', 'FLOW-MCR-GALLERY-7'] },
-  { id: 'T1-F08-03', tier: 1, feature: 'F08', match: ['FLOW-PDP-VARIANT-ADD'] },
+  { id: 'T1-F08-03', tier: 1, feature: 'F08', match: ['FLOW-PDP-VARIANT-ADD', 'FLOW-MCR-DISTINCT-COLOURS-RELOAD'] },
   { id: 'T1-F08-04', tier: 1, feature: 'F08', match: ['PARITY-PDP-375', 'PARITY-PDP-364'] },
   { id: 'T1-F08-05', tier: 1, feature: 'F08', match: ['FLOW-RELATED-PRODUCTS'] },
 
@@ -73,9 +73,9 @@ const MATRIX_SPEC = [
   { id: 'T1-F10-04', tier: 1, feature: 'F10', match: ['PARITY-CONDITION-/long-standing-hours/', 'INSPECT-IMAGES-desktop-/long-standing-hours/'] },
   { id: 'T1-F10-05', tier: 1, feature: 'F10', match: ['PARITY-CONDITION-/mortons-neuroma/'] },
 
-  { id: 'T1-F11-01', tier: 1, feature: 'F11', match: ['PARITY-ABOUT'] },
-  { id: 'T1-F11-02', tier: 1, feature: 'F11', match: ['PARITY-ABOUT'] },
-  { id: 'T1-F11-03', tier: 1, feature: 'F11', match: ['PARITY-ABOUT'] },
+  { id: 'T1-F11-01', tier: 1, feature: 'F11', match: ['PARITY-ABOUT-HERO'] },
+  { id: 'T1-F11-02', tier: 1, feature: 'F11', match: ['PARITY-ABOUT-3LAYER'] },
+  { id: 'T1-F11-03', tier: 1, feature: 'F11', match: ['PARITY-ABOUT-INSOLE'] },
   { id: 'T1-F11-04', tier: 1, feature: 'F11', match: ['FLOW-ABOUT-NEWSLETTER'] },
   { id: 'T1-F11-05', tier: 1, feature: 'F11', match: ['INSPECT-IMAGES-desktop-/about-us/'] },
 
@@ -88,12 +88,12 @@ const MATRIX_SPEC = [
   { id: 'T1-F13-01', tier: 1, feature: 'F13', match: ['FLOW-BLOG-INDEX'] },
   { id: 'T1-F13-02', tier: 1, feature: 'F13', match: ['FLOW-BLOG-PAGINATION'] },
   { id: 'T1-F13-03', tier: 1, feature: 'F13', match: ['FLOW-BLOG-CAT-FILTER', 'PARITY-BLOG-CATEGORIES'] },
-  { id: 'T1-F13-04', tier: 1, feature: 'F13', match: ['PARITY-BLOG-48-POSTS'] },
+  { id: 'T1-F13-04', tier: 1, feature: 'F13', match: ['PARITY-BLOG-ARTICLE-RENDER'] },
   { id: 'T1-F13-05', tier: 1, feature: 'F13', match: ['PARITY-BLOG-48-POSTS'] },
 
   { id: 'T1-F14-01', tier: 1, feature: 'F14', match: ['PARITY-PRIVACY'] },
   { id: 'T1-F14-02', tier: 1, feature: 'F14', match: ['PARITY-TERMS'] },
-  { id: 'T1-F14-03', tier: 1, feature: 'F14', match: ['PARITY-TERMS'] },
+  { id: 'T1-F14-03', tier: 1, feature: 'F14', match: ['PARITY-TERMS-EXCHANGE'] },
   { id: 'T1-F14-04', tier: 1, feature: 'F14', match: ['FLOW-FOOTER-LINKS'] },
   { id: 'T1-F14-05', tier: 1, feature: 'F14', match: ['PARITY-TITLE-/privacy-policy/', 'PARITY-TITLE-/terms-and-conditions/'] },
 
@@ -126,10 +126,10 @@ const MATRIX_SPEC = [
   { id: 'T2-F03-02', tier: 2, feature: 'F03', match: ['INSPECT-SCROLL-SWEEP-desktop-/', 'INSPECT-CANVAS-desktop-/'] },
   { id: 'T2-F03-03', tier: 2, feature: 'F03', match: ['FLOW-CANVAS-REVERSE-SCROLL'] },
   { id: 'T2-F03-04', tier: 2, feature: 'F03', match: ['FLOW-ANCHOR-DEEPLINK'] },
-  { id: 'T2-F03-05', tier: 2, feature: 'F03', match: ['PARITY-HOME-HERO', 'PARITY-ABOUT'] },
+  { id: 'T2-F03-05', tier: 2, feature: 'F03', match: ['PARITY-HOME-HERO', 'PARITY-ABOUT-COUNTERS', 'FLOW-COUNTERS-SETTLED'] },
 
   { id: 'T2-F04-01', tier: 2, feature: 'F04', match: ['FLOW-NAV-DROPDOWN-ESC'] },
-  { id: 'T2-F04-02', tier: 2, feature: 'F04', match: ['FLOW-NAV-DROPDOWN-ESC'] },
+  { id: 'T2-F04-02', tier: 2, feature: 'F04', match: ['FLOW-NAV-PARENT-NO-HASH'] },
   { id: 'T2-F04-03', tier: 2, feature: 'F04', match: ['FLOW-CART-DRAWER'] },
   { id: 'T2-F04-04', tier: 2, feature: 'F04', match: ['FLOW-MOBILE-DRAWER-RESIZE'] },
   { id: 'T2-F04-05', tier: 2, feature: 'F04', match: ['FLOW-SCROLL-TO-TOP'] },
@@ -141,7 +141,7 @@ const MATRIX_SPEC = [
   { id: 'T2-F05-05', tier: 2, feature: 'F05', match: ['FLOW-SIZE-GUIDE'] },
 
   { id: 'T2-F06-01', tier: 2, feature: 'F06', match: ['FLOW-REVIEW-EMPTY-BLOCKED'] },
-  { id: 'T2-F06-02', tier: 2, feature: 'F06', match: ['FLOW-REVIEW-FORM'] },
+  { id: 'T2-F06-02', tier: 2, feature: 'F06', match: ['FLOW-REVIEW-BAD-EMAIL'] },
   { id: 'T2-F06-03', tier: 2, feature: 'F06', match: ['FLOW-REVIEW-RATING-BOUNDS'] },
   { id: 'T2-F06-04', tier: 2, feature: 'F06', match: ['FLOW-REVIEW-FORM'] },
   { id: 'T2-F06-05', tier: 2, feature: 'F06', match: ['FLOW-HOME-SOLEMATE-LINKS'] },
@@ -165,26 +165,26 @@ const MATRIX_SPEC = [
   { id: 'T2-F09-05', tier: 2, feature: 'F09', match: ['FLOW-CHECKOUT-ALIAS'] },
 
   { id: 'T2-F10-01', tier: 2, feature: 'F10', match: ['FLOW-CONDITIONS-NO-SLASH'] },
-  { id: 'T2-F10-02', tier: 2, feature: 'F10', match: ['PARITY-CONDITION-*'] },
-  { id: 'T2-F10-03', tier: 2, feature: 'F10', match: ['PARITY-CONDITION-*'] },
+  { id: 'T2-F10-02', tier: 2, feature: 'F10', match: ['PARITY-CONDITION-FAQ-COUNT-*'] },
+  { id: 'T2-F10-03', tier: 2, feature: 'F10', match: ['PARITY-CONDITION-NO-ROYAL-*'] },
   { id: 'T2-F10-04', tier: 2, feature: 'F10', match: ['FLOW-CONDITION-CTAS'] },
   { id: 'T2-F10-05', tier: 2, feature: 'F10', match: ['INSPECT-IMAGES-desktop-/long-standing-hours/'] },
 
-  { id: 'T2-F11-01', tier: 2, feature: 'F11', match: ['FLOW-ABOUT-NEWSLETTER'] },
+  { id: 'T2-F11-01', tier: 2, feature: 'F11', match: ['FLOW-ABOUT-NEWSLETTER-INVALID'] },
   { id: 'T2-F11-02', tier: 2, feature: 'F11', match: ['FLOW-ABOUT-NEWSLETTER'] },
-  { id: 'T2-F11-03', tier: 2, feature: 'F11', match: ['PARITY-ABOUT'] },
+  { id: 'T2-F11-03', tier: 2, feature: 'F11', match: ['PARITY-ABOUT-COUNTERS', 'FLOW-COUNTERS-SETTLED'] },
   { id: 'T2-F11-04', tier: 2, feature: 'F11', match: ['FLOW-ABOUT-CTAS'] },
-  { id: 'T2-F11-05', tier: 2, feature: 'F11', match: ['PARITY-ABOUT'] },
+  { id: 'T2-F11-05', tier: 2, feature: 'F11', match: ['PARITY-ABOUT-TYPO-FIX'] },
 
   { id: 'T2-F12-01', tier: 2, feature: 'F12', match: ['FLOW-CONTACT-BLANK-REJECTED'] },
-  { id: 'T2-F12-02', tier: 2, feature: 'F12', match: ['FLOW-CONTACT-FORM'] },
+  { id: 'T2-F12-02', tier: 2, feature: 'F12', match: ['FLOW-CONTACT-BAD-EMAIL'] },
   { id: 'T2-F12-03', tier: 2, feature: 'F12', match: ['FLOW-CONTACT-FORM'] },
   { id: 'T2-F12-04', tier: 2, feature: 'F12', match: ['PARITY-CONTACT-MAP'] },
   { id: 'T2-F12-05', tier: 2, feature: 'F12', match: ['FLOW-CONTACT-DOUBLE-SUBMIT'] },
 
   { id: 'T2-F13-01', tier: 2, feature: 'F13', match: ['FLOW-BLOG-CAT-EDGE'] },
   { id: 'T2-F13-02', tier: 2, feature: 'F13', match: ['FLOW-BLOG-EMPTY-CAT'] },
-  { id: 'T2-F13-03', tier: 2, feature: 'F13', match: ['FLOW-BLOG-PAGINATION'] },
+  { id: 'T2-F13-03', tier: 2, feature: 'F13', match: ['FLOW-BLOG-PAGINATION-BOUNDS'] },
   { id: 'T2-F13-04', tier: 2, feature: 'F13', match: ['FLOW-BLOG-DUP-SLUGS'] },
   { id: 'T2-F13-05', tier: 2, feature: 'F13', match: ['FLOW-BLOG-404-SLUG'] },
 

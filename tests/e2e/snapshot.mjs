@@ -39,6 +39,7 @@ export function normalizeText(input) {
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201c\u201d]/g, '"')
     .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\s+([?])/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -141,7 +142,7 @@ export const CONDITION_SPECS = [
   {
     route: '/flat-feet-fallen-arches/',
     dumpFile: 'flat-feet-fallen-arches.txt',
-    keyTerms: ['overpronation', 'collapsed'],
+    keyTerms: ['overpronation', 'collapses'],
     expectedFaqCount: 3,
   },
   {
@@ -403,6 +404,7 @@ export function loadSnapshot(explicitDir) {
         'Enhanced Stability',
       ],
       forbidTerms: ['hells stabilisation', 'Structual Support'],
+      forbidRegexes: [/\bhells\b/i, /structual/i],
       requireTerms: ['heel', 'Structural Support'],
       rawDump: aboutDump,
     },

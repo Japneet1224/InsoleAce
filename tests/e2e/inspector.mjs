@@ -68,6 +68,29 @@ async function inspectLayoutAndOverlap(page) {
     const scrollWidth = docEl.scrollWidth;
     const overflowPx = Math.max(0, scrollWidth - clientWidth);
 
+    const mainEl = document.querySelector('main');
+    const flowOverflowIssues = [];
+    if (mainEl) {
+      const mainCs = getComputedStyle(mainEl);
+      if (mainCs.overflowX === 'visible' && mainEl.scrollWidth > clientWidth + 3) {
+        flowOverflowIssues.push({
+          tag: 'main',
+          scrollWidth: mainEl.scrollWidth,
+          clientWidth,
+        });
+      }
+      for (const sec of Array.from(document.querySelectorAll('main > section, main > div'))) {
+        const cs = getComputedStyle(sec);
+        if (cs.overflowX === 'visible' && sec.scrollWidth > clientWidth + 3) {
+          flowOverflowIssues.push({
+            tag: sec.tagName.toLowerCase(),
+            scrollWidth: sec.scrollWidth,
+            clientWidth,
+          });
+        }
+      }
+    }
+
     const rectOverlap = (a, b) => {
       const x = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
       const y = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
@@ -105,17 +128,19 @@ async function inspectLayoutAndOverlap(page) {
     // 2. Clipped / truncated interactive controls or headings
     const clippedIssues = [];
     const clipTargets = Array.from(
-      document.querySelectorAll('button, a[role="button"], nav a, h1, h2, h3')
+      document.querySelectorAll('button, a[role="button"], nav a, main a[href], h1, h2, h3')
     );
     for (const el of clipTargets) {
       if (!isVisible(el)) continue;
+      const label = (el.innerText || el.getAttribute('aria-label') || '').trim();
+      if (!label) continue;
       const cs = getComputedStyle(el);
       const r = el.getBoundingClientRect();
       if (r.width < 12 || r.height < 12) continue;
       if ((cs.overflowX === 'hidden' || cs.overflowX === 'clip') && el.scrollWidth > el.clientWidth + 3) {
         clippedIssues.push({
           tag: el.tagName.toLowerCase(),
-          text: (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 40),
+          text: label.slice(0, 40),
           scrollWidth: el.scrollWidth,
           clientWidth: el.clientWidth,
         });
@@ -161,6 +186,7 @@ async function inspectLayoutAndOverlap(page) {
       clientWidth,
       scrollWidth,
       overflowPx,
+      flowOverflowIssues: flowOverflowIssues.slice(0, 10),
       headerOverlapIssues,
       clippedIssues: clippedIssues.slice(0, 10),
       overlapIssues: overlapIssues.slice(0, 10),
@@ -243,6 +269,72 @@ async function inspectMediaElements(page, route) {
   return { imgs: imgResults, videos };
 }
 
+async function captureCanvasFrame(page, idx) {
+  const direct = await page.evaluate((i) => {
+    const c = document.querySelectorAll('canvas')[i];
+    if (!c || c.width <= 0 || c.height <= 0) return { ok: false };
+    let hasWebGL = false;
+    try {
+      const ctx2d = c.getContext('2d');
+      if (!ctx2d) {
+        hasWebGL = Boolean(c.getContext('webgl2') || c.getContext('webgl'));
+      }
+    } catch {
+      hasWebGL = false;
+    }
+    try {
+      const dataUrl = c.toDataURL('image/png');
+      const base64 = dataUrl.split(',')[1] || '';
+      return { ok: Boolean(base64), base64, hasWebGL, method: 'toDataURL' };
+    } catch (err) {
+      return { ok: false, tainted: true, hasWebGL, error: String(err) };
+    }
+  }, idx).catch(() => ({ ok: false }));
+
+  if (direct && direct.ok && direct.base64) {
+    const buf = Buffer.from(direct.base64, 'base64');
+    const variance = await analyzePngVariance(page, buf).catch(() => ({
+      distinctSamples: 0,
+      nonTransparent: 0,
+    }));
+    if (!(direct.hasWebGL && variance.nonTransparent === 0)) {
+      return { buffer: buf, variance, method: 'toDataURL' };
+    }
+  }
+
+  // Fallback for tainted or non-preserved WebGL canvas: non-occluded clip below sticky header
+  const clip = await page.evaluate((i) => {
+    const c = document.querySelectorAll('canvas')[i];
+    if (!c) return null;
+    const r = c.getBoundingClientRect();
+    let top = Math.max(0, r.top);
+    const hdr = document.querySelector('header');
+    if (hdr) {
+      const hCs = getComputedStyle(hdr);
+      const hRect = hdr.getBoundingClientRect();
+      if ((hCs.position === 'sticky' || hCs.position === 'fixed') && hRect.bottom > top && hRect.top <= 4) {
+        top = Math.max(top, hRect.bottom + 2);
+      }
+    }
+    const left = Math.max(0, r.left);
+    const right = Math.min(window.innerWidth, r.right);
+    const bottom = Math.min(window.innerHeight, r.bottom);
+    const width = Math.floor(right - left);
+    const height = Math.floor(bottom - top);
+    if (width <= 4 || height <= 4) return null;
+    return { x: Math.floor(left), y: Math.floor(top), width, height };
+  }, idx).catch(() => null);
+
+  if (!clip) return null;
+  const shot = await page.screenshot({ type: 'png', clip }).catch(() => null);
+  if (!shot) return null;
+  const variance = await analyzePngVariance(page, shot).catch(() => ({
+    distinctSamples: 0,
+    nonTransparent: 0,
+  }));
+  return { buffer: shot, variance, method: 'clip' };
+}
+
 async function inspectCanvasesAtCheckpoints(page, scrollToFraction) {
   const canvasCount = await page.locator('canvas').count();
   if (canvasCount === 0) return { count: 0, canvases: [] };
@@ -256,6 +348,8 @@ async function inspectCanvasesAtCheckpoints(page, scrollToFraction) {
         index: i,
         box: box || { width: 0, height: 0 },
         hashes: [],
+        uniqueHashes: 0,
+        reverseRewound: false,
         variance: { distinctSamples: 0, nonTransparent: 0 },
         ok: false,
       });
@@ -294,15 +388,11 @@ async function inspectCanvasesAtCheckpoints(page, scrollToFraction) {
       }
       await page.waitForTimeout(220);
 
-      const shot = await loc.screenshot({ type: 'png' }).catch(() => null);
-      if (shot) {
-        hashes.push(sha256(shot));
-        const variance = await analyzePngVariance(page, shot).catch(() => ({
-          distinctSamples: 0,
-          nonTransparent: 0,
-        }));
-        if (variance.distinctSamples > bestVariance.distinctSamples) {
-          bestVariance = variance;
+      const frame = await captureCanvasFrame(page, i);
+      if (frame && frame.buffer) {
+        hashes.push(sha256(frame.buffer));
+        if (frame.variance.distinctSamples > bestVariance.distinctSamples) {
+          bestVariance = frame.variance;
         }
       }
     }
@@ -313,8 +403,8 @@ async function inspectCanvasesAtCheckpoints(page, scrollToFraction) {
     );
     await scrollToFraction(null, revY);
     await page.waitForTimeout(200);
-    const revShot = await loc.screenshot({ type: 'png' }).catch(() => null);
-    const revHash = revShot ? sha256(revShot) : null;
+    const revFrame = await captureCanvasFrame(page, i);
+    const revHash = revFrame && revFrame.buffer ? sha256(revFrame.buffer) : null;
     const reverseMatchesOrChanged = Boolean(revHash && hashes.length >= 3 && (revHash !== hashes[2] || new Set(hashes).size === 1));
 
     const uniqueHashes = new Set(hashes).size;
@@ -334,7 +424,10 @@ async function inspectCanvasesAtCheckpoints(page, scrollToFraction) {
 
 async function waitForAppReady(page, timeout = 5000) {
   await page.waitForFunction(
-    () => (document.querySelector('main')?.innerText || document.body?.innerText || '').trim().length > 0,
+    () => {
+      const m = document.querySelector('main');
+      return (m ? m.innerText : document.body?.innerText || '').trim().length > 0;
+    },
     { timeout }
   ).catch(() => {});
   await page.waitForTimeout(150);
@@ -483,8 +576,8 @@ export async function runVisualMotionInspection({
       }
 
       let domMotionDeltas = 0;
-      if (runMotion && maxScroll > 100) {
-        const moved = scrollPositions[scrollPositions.length - 1] > 0;
+      if (runMotion && (maxScroll > 100 || route === '/')) {
+        const moved = maxScroll > 100 && scrollPositions[scrollPositions.length - 1] > 0;
         record(
           `INSPECT-SCROLL-SWEEP-${vp.name}-${route}`,
           `[${vp.name}] ${route} scroll sweep advances toward maxScroll (${maxScroll}px)`,
@@ -573,7 +666,9 @@ export async function runVisualMotionInspection({
           const allCanvasesOk =
             canvasReport.count > 0 &&
             canvasReport.canvases.every((c) => c.ok);
-          canvasScrollChanged = canvasReport.canvases.some((c) => c.uniqueHashes >= 2);
+          canvasScrollChanged =
+            canvasReport.count > 0 &&
+            canvasReport.canvases.every((c) => c.uniqueHashes >= 2 && c.reverseRewound);
           const scrollCanvasCheck = route === '/' ? canvasScrollChanged : true;
 
           record(
@@ -591,7 +686,7 @@ export async function runVisualMotionInspection({
           );
         }
 
-        if (route === '/' && maxScroll > 100) {
+        if (route === '/') {
           record(
             `INSPECT-MOTION-DELTAS-${vp.name}-${route}`,
             `[${vp.name}] ${route} exhibits active scroll-driven transform/opacity or canvas motion`,
@@ -607,8 +702,8 @@ export async function runVisualMotionInspection({
       record(
         `INSPECT-OVERFLOW-${vp.name}-${route}`,
         `[${vp.name}] ${route} zero horizontal overflow (${layout.scrollWidth} <= ${layout.clientWidth})`,
-        layout.overflowPx === 0,
-        `overflowPx=${layout.overflowPx}`
+        layout.overflowPx === 0 && layout.flowOverflowIssues.length === 0,
+        `overflowPx=${layout.overflowPx}, flowOverflow=${JSON.stringify(layout.flowOverflowIssues)}`
       );
 
       if (runMotion) {
@@ -667,8 +762,8 @@ export async function runVisualMotionInspection({
         record(
           `INSPECT-BOUNDARY-${bvp.name}-${route}`,
           `[${bvp.name}] ${route} zero horizontal overflow & overlap`,
-          layout.overflowPx === 0 && layout.overlapIssues.length === 0,
-          `scrollWidth=${layout.scrollWidth}, clientWidth=${layout.clientWidth}, overlap=${JSON.stringify(layout.overlapIssues)}`
+          layout.overflowPx === 0 && layout.flowOverflowIssues.length === 0 && layout.overlapIssues.length === 0,
+          `scrollWidth=${layout.scrollWidth}, clientWidth=${layout.clientWidth}, flowOverflow=${JSON.stringify(layout.flowOverflowIssues)}, overlap=${JSON.stringify(layout.overlapIssues)}`
         );
       }
 
@@ -689,22 +784,36 @@ export async function runVisualMotionInspection({
       const rPage = await resizeSession.context.newPage();
       await rPage.goto(resizeSession.urlFor('/'), { waitUntil: 'domcontentloaded', timeout: 20000 });
       await waitForAppReady(rPage);
-      const canvasLoc = rPage.locator('canvas').first();
-      let resizeOk = false;
-      if ((await canvasLoc.count()) > 0) {
-        await canvasLoc.scrollIntoViewIfNeeded().catch(() => {});
+      const canvasCount = await rPage.locator('canvas').count();
+      let resizeOk = canvasCount > 0;
+      if (canvasCount > 0) {
+        await rPage.locator('canvas').first().scrollIntoViewIfNeeded().catch(() => {});
         await rPage.waitForTimeout(150);
         await rPage.setViewportSize({ width: 390, height: 844 });
         await rPage.waitForTimeout(250);
-        const box = await canvasLoc.boundingBox();
-        const shot = await canvasLoc.screenshot({ type: 'png' }).catch(() => null);
-        const variance = shot ? await analyzePngVariance(rPage, shot).catch(() => ({ distinctSamples: 0, nonTransparent: 0 })) : { distinctSamples: 0, nonTransparent: 0 };
-        resizeOk = Boolean(box && box.width > 0 && box.height > 0 && box.width <= 390 && variance.distinctSamples > 1);
+        for (let idx = 0; idx < canvasCount; idx += 1) {
+          const cLoc = rPage.locator('canvas').nth(idx);
+          await cLoc.scrollIntoViewIfNeeded().catch(() => {});
+          await rPage.waitForTimeout(120);
+          const box = await cLoc.boundingBox();
+          const frame = await captureCanvasFrame(rPage, idx);
+          const cOk = Boolean(
+            box &&
+              box.width > 0 &&
+              box.height > 0 &&
+              box.width <= 390 &&
+              frame &&
+              frame.variance.distinctSamples > 1 &&
+              frame.variance.nonTransparent > 0
+          );
+          if (!cOk) resizeOk = false;
+        }
       }
       record(
         'INSPECT-CANVAS-RESIZE',
         'Canvas adapts cleanly on dynamic resize 1440px -> 390px without clipping or blank frame',
-        resizeOk
+        resizeOk,
+        `canvasCount=${canvasCount}`
       );
       await rPage.close();
       await resizeSession.close();
